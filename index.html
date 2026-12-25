@@ -167,19 +167,47 @@
       font-size: 13px;
     }
     .toolbar strong { margin-right: auto; }
+
+    .editor-wrap {
+      flex: 1;
+      min-height: 290px;
+      display: flex;
+      background: #020617;
+      overflow: hidden;
+    }
+    .line-numbers {
+      min-width: 48px;
+      padding: 12px 10px 12px 8px;
+      background: #070d1b;
+      color: #64748b;
+      border-right: 1px solid #1e293b;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 14px;
+      line-height: 1.5;
+      text-align: right;
+      user-select: none;
+      overflow: hidden;
+      white-space: pre;
+    }
     textarea {
       width: 100%;
+      height: 100%;
       min-height: 290px;
       flex: 1;
       border: 0;
-      resize: vertical;
+      outline: none;
+      resize: none;
       padding: 12px;
       background: #020617;
       color: #f8fafc;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 14px;
       line-height: 1.5;
+      white-space: pre;
+      overflow: auto;
+      tab-size: 2;
     }
+
     .console {
       min-height: 130px;
       border-top: 1px solid #1f2937;
@@ -239,7 +267,10 @@
         <strong id="activeName">main.playcode</strong>
         <button id="renameBtn" class="secondary" type="button">Rename</button>
       </div>
-      <textarea id="editor" placeholder="Tulis kode PlayCode di sini... (awali dengan: from playcode import engine)"></textarea>
+      <div class="editor-wrap">
+        <div id="lineNumbers" class="line-numbers" aria-hidden="true">1</div>
+        <textarea id="editor" placeholder="Tulis kode PlayCode di sini... (awali dengan: from playcode import engine)"></textarea>
+      </div>
       <div id="console" class="console">Menunggu Brython siap...</div>
     </section>
   </div>
@@ -260,10 +291,10 @@
         try:
             exec(code, ns)
         except Exception as e:
-            raise RuntimeError(traceback.format_exc()) from e
+            raise RuntimeError("PLAYCODE_ERR::Failed to load engine.py: " + str(e) + "\nFix: Check engine.py syntax.\nsyntax: syntax error") from e
         engine_cls = ns.get("PlayCodeEngine")
         if engine_cls is None:
-            raise RuntimeError("PlayCodeEngine not found in engine.py.")
+            raise RuntimeError("PLAYCODE_ERR::PlayCodeEngine not found in engine.py.\nsyntax: syntax error")
         window._brythonEngine = engine_cls()
 
     def _extract_playcode_error(exc, tb_text):
@@ -271,39 +302,53 @@
         line_no = getattr(exc, "line_no", None)
         msg = getattr(exc, "message", "")
         hint = getattr(exc, "fix_hint", "")
+        exc_str = str(exc or "")
 
-        if kind in ("syntax", "definition") or "PlayCodeError" in tb_text:
-            if not msg:
-                m_line = re.search(r"PlayCodeError:\s*Line\s+(\d+):\s*(.*)", tb_text)
-                if m_line:
-                    if line_no is None:
-                        line_no = int(m_line.group(1))
-                    msg = m_line.group(2).strip()
-            if not hint:
-                m_fix = re.search(r"(?m)^Fix:\s*(.+)$", tb_text)
-                if m_fix:
-                    hint = m_fix.group(1).strip()
+        is_playcode = (
+            kind in ("syntax", "definition")
+            or "PlayCodeError" in tb_text
+            or "syntax: syntax error" in exc_str
+            or "syntax: syntax error" in tb_text
+        )
+        if not is_playcode:
+            return None
 
-            lines = []
-            if line_no is not None:
-                lines.append("Line %d: %s" % (int(line_no), msg or "Invalid PlayCode syntax."))
+        if not msg and exc_str:
+            m_line = re.search(r"Line\s+(\d+):\s*(.*)", exc_str)
+            if m_line:
+                if line_no is None:
+                    line_no = int(m_line.group(1))
+                msg = m_line.group(2).strip()
             else:
-                lines.append(msg or "Invalid PlayCode syntax.")
-            if hint:
-                lines.append("Fix: %s" % hint)
-            footer = (
-                "syntax: syntax error definition"
-                if kind == "definition" or "syntax: syntax error definition" in tb_text
-                else "syntax: syntax error"
-            )
-            lines.append(footer)
-            return "\n".join(lines)
-        return None
+                first_line = exc_str.splitlines()[0].strip()
+                msg = re.sub(r"^.*?PlayCodeError:\s*", "", first_line).strip()
+
+        if not hint and exc_str:
+            m_fix = re.search(r"(?m)^Fix:\s*(.+)$", exc_str)
+            if m_fix:
+                hint = m_fix.group(1).strip()
+
+        if kind is None:
+            if "syntax error definition" in exc_str or "syntax error definition" in tb_text:
+                kind = "definition"
+            else:
+                kind = "syntax"
+
+        out = []
+        if line_no is not None:
+            out.append("Line %d: %s" % (int(line_no), msg or "Invalid PlayCode statement."))
+        else:
+            out.append(msg or "Invalid PlayCode statement.")
+        out.append("Fix: %s" % (hint or "Check the syntax on this line."))
+        out.append("syntax: syntax error definition" if kind == "definition" else "syntax: syntax error")
+        return "\n".join(out)
 
     def run_with_brython(source):
         eng = getattr(window, "_brythonEngine", None)
         if eng is None:
-            raise RuntimeError("PLAYCODE_ERR::Brython engine is not ready yet.\nFix: Reload the page and try again.\nsyntax: syntax error")
+            raise RuntimeError(
+                "PLAYCODE_ERR::Brython engine is not ready yet.\nFix: Reload the page and try again.\nsyntax: syntax error"
+            )
         try:
             return list(eng.run_source(source))
         except Exception as e:
@@ -311,7 +356,12 @@
             clean = _extract_playcode_error(e, tb_text)
             if clean:
                 raise RuntimeError("PLAYCODE_ERR::" + clean)
-            raise RuntimeError("PLAYCODE_ERR::Unexpected runtime error.\nFix: Check your script syntax and try again.\nsyntax: syntax error")
+            detail = (str(e) or type(e).__name__).strip()
+            raise RuntimeError(
+                "PLAYCODE_ERR::Unexpected runtime error: "
+                + detail
+                + "\nFix: Check your script syntax and try again.\nsyntax: syntax error"
+            )
 
     window._mountEngineSource = _mount_engine_source
     window._runPlayCodeBrython = run_with_brython
@@ -334,22 +384,31 @@
     const badgeEl = document.getElementById("runtimeBadge");
     const fileListEl = document.getElementById("fileList");
     const activeNameEl = document.getElementById("activeName");
+    const lineNumbersEl = document.getElementById("lineNumbers");
     const editorEl = document.getElementById("editor");
     const consoleEl = document.getElementById("console");
+
+    function updateLineNumbers() {
+      const count = Math.max(1, editorEl.value.split("\n").length);
+      let nums = "";
+      for (let i = 1; i <= count; i++) {
+        nums += i + (i < count ? "\n" : "");
+      }
+      lineNumbersEl.textContent = nums;
+      lineNumbersEl.scrollTop = editorEl.scrollTop;
+    }
 
     function formatErr(err) {
       if (!err) return "Unknown error.\nsyntax: syntax error";
       const rawMsg = typeof err === "string" ? err : (err.message || "");
       const idx = rawMsg.indexOf("PLAYCODE_ERR::");
-      if (idx !== -1) {
-        return rawMsg.slice(idx + "PLAYCODE_ERR::".length).trim();
+      const text = (idx !== -1 ? rawMsg.slice(idx + "PLAYCODE_ERR::".length) : rawMsg).trim();
+      if (!text) return "Unknown error.\nsyntax: syntax error";
+      if (/syntax:\s*syntax error(\s+definition)?/i.test(text)) {
+        return text;
       }
-      if (rawMsg.includes("syntax: syntax error") || rawMsg.startsWith("Line ")) {
-        return rawMsg.trim();
-      }
-      return (rawMsg.trim() || "Unexpected error while running PlayCode.") + "\nsyntax: syntax error";
+      return text + "\nsyntax: syntax error";
     }
-
     window.addEventListener("error", (e) => {
       consoleEl.className = "console err";
       consoleEl.textContent = "Error:\n" + (e.message || e.type) + "\nsyntax: syntax error";
@@ -431,6 +490,7 @@
     function syncEditor() {
       activeNameEl.textContent = activeFile;
       editorEl.value = files[activeFile] ?? "";
+      updateLineNumbers();
     }
 
     function runFallbackJS(source) {
@@ -522,6 +582,11 @@
     editorEl.addEventListener("input", () => {
       files[activeFile] = editorEl.value;
       saveFiles();
+      updateLineNumbers();
+    });
+
+    editorEl.addEventListener("scroll", () => {
+      lineNumbersEl.scrollTop = editorEl.scrollTop;
     });
 
     document.getElementById("finishBtn").onclick = saveToStorage;
@@ -541,6 +606,8 @@
         consoleEl.textContent = "Error:\n" + formatErr(err);
       }
     });
+
+    window.addEventListener("resize", updateLineNumbers);
 
     window.addEventListener("load", () => {
       if (typeof window.brython === "function") {
