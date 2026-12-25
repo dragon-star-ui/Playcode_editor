@@ -56,7 +56,7 @@
       position: fixed;
       inset: 0;
       z-index: 50;
-      background: rgba(2, 6, 23, 0.94);
+      background: rgba(2, 6, 23, 0.96);
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -82,7 +82,9 @@
       to { transform: rotate(360deg); }
     }
     .loader-title { font-weight: 700; font-size: 16px; color: #f8fafc; }
-    .loader-sub { font-size: 13px; color: #94a3b8; max-width: 320px; }
+    .loader-sub { font-size: 13px; color: #94a3b8; max-width: 340px; }
+    .loader-actions { display: none; gap: 8px; margin-top: 4px; }
+    .loader-actions.show { display: flex; }
 
     header {
       display: flex;
@@ -228,7 +230,7 @@
   </style>
 </head>
 <body>
-  <div class="version-banner">web version beta 2 · beta2-r3</div>
+  <div class="version-banner">web version beta 2 · beta2-r4</div>
 
   <nav class="top-nav" aria-label="Primary">
     <a class="nav-link active" href="./index.html">Editor</a>
@@ -239,7 +241,11 @@
   <div id="loaderOverlay" class="loader-overlay" aria-live="polite">
     <div class="spinner"></div>
     <div id="loaderTitle" class="loader-title">Loading asset...</div>
-    <div id="loaderSub" class="loader-sub">Menyiapkan aset editor dan mengecek engine.py</div>
+    <div id="loaderSub" class="loader-sub">Menyiapkan aset editor dan memuat engine.py</div>
+    <div id="loaderActions" class="loader-actions">
+      <button id="retryEngineBtn" type="button">Coba lagi</button>
+      <button id="useFallbackBtn" class="secondary" type="button">Mode cadangan</button>
+    </div>
   </div>
 
   <header>
@@ -454,7 +460,7 @@
   </script>
 
   <script>
-    const BUILD_TAG = "beta2-r3";
+    const BUILD_TAG = "beta2-r4";
     window._playcodeBuild = BUILD_TAG;
 
     const STORAGE_KEY = "playcode_ide_files_brython_v1";
@@ -465,11 +471,15 @@
     if (!files[activeFile]) files[activeFile] = "";
 
     let brythonReady = false;
-    let engineLoadStarted = false;
+    let engineRetryCount = 0;
+    const MAX_ENGINE_RETRIES = 12;
 
     const overlayEl = document.getElementById("loaderOverlay");
     const loaderTitleEl = document.getElementById("loaderTitle");
     const loaderSubEl = document.getElementById("loaderSub");
+    const loaderActionsEl = document.getElementById("loaderActions");
+    const retryEngineBtn = document.getElementById("retryEngineBtn");
+    const useFallbackBtn = document.getElementById("useFallbackBtn");
     const badgeEl = document.getElementById("runtimeBadge");
     const fileListEl = document.getElementById("fileList");
     const activeNameEl = document.getElementById("activeName");
@@ -553,9 +563,10 @@
     });
 
     function hideLoader(title, sub) {
+      loaderActionsEl.classList.remove("show");
       loaderTitleEl.textContent = title;
       loaderSubEl.textContent = sub;
-      setTimeout(() => overlayEl.classList.add("done"), 350);
+      setTimeout(() => overlayEl.classList.add("done"), 300);
     }
 
     window._onBrythonReady = function (engineLoaded, message) {
@@ -570,9 +581,31 @@
       );
     };
 
-    function fetchEngineViaXHR() {
-      if (engineLoadStarted) return;
-      engineLoadStarted = true;
+    function fetchEngineViaXHR(manualReset = false) {
+      if (manualReset) {
+        engineRetryCount = 0;
+        loaderActionsEl.classList.remove("show");
+        overlayEl.classList.remove("done");
+      }
+
+      if (window._brythonEngine) {
+        window._onBrythonReady(true, "The editor engine is ready.");
+        return;
+      }
+
+      if (typeof window._mountEngineSource !== "function") {
+        engineRetryCount += 1;
+        if (engineRetryCount <= MAX_ENGINE_RETRIES) {
+          loaderTitleEl.textContent = "Loading asset...";
+          loaderSubEl.textContent = `Menyiapkan aset editor... (${engineRetryCount}/${MAX_ENGINE_RETRIES})`;
+          setTimeout(() => fetchEngineViaXHR(false), 700);
+          return;
+        }
+        loaderTitleEl.textContent = "Gagal memuat aset";
+        loaderSubEl.textContent = "Aset editor belum siap. Coba muat ulang atau masuk mode cadangan.";
+        loaderActionsEl.classList.add("show");
+        return;
+      }
 
       const url = "./engine.py?v=" + Date.now() + "&b=" + BUILD_TAG;
       fetch(url, { cache: "no-store" })
@@ -582,16 +615,27 @@
         })
         .then((code) => {
           if (!code || !code.trim()) throw new Error("engine.py kosong.");
-          if (typeof window._mountEngineSource !== "function") {
-            throw new Error("Bridge _mountEngineSource belum siap.");
-          }
           window._mountEngineSource(code);
           window._onBrythonReady(true, "The editor engine is ready.");
         })
         .catch((err) => {
-          window._onBrythonReady(false, "Memakai runner lokal (" + formatErr(err) + ").");
+          engineRetryCount += 1;
+          if (engineRetryCount <= MAX_ENGINE_RETRIES) {
+            loaderTitleEl.textContent = "Loading asset...";
+            loaderSubEl.textContent = `Memuat ulang engine.py (${err.message})... (${engineRetryCount}/${MAX_ENGINE_RETRIES})`;
+            setTimeout(() => fetchEngineViaXHR(false), 900);
+            return;
+          }
+          loaderTitleEl.textContent = "Gagal memuat engine.py";
+          loaderSubEl.textContent = `${err.message}. Pilih Coba lagi atau Mode cadangan.`;
+          loaderActionsEl.classList.add("show");
         });
     }
+
+    retryEngineBtn.addEventListener("click", () => fetchEngineViaXHR(true));
+    useFallbackBtn.addEventListener("click", () => {
+      window._onBrythonReady(false, "Memakai runner lokal.");
+    });
 
     function toPlayCodeName(raw) {
       const cleaned = (raw || "").trim().replace(/[\\/]/g, "").replace(/\.[^.]+$/, "");
@@ -750,12 +794,7 @@
       if (typeof window.brython === "function") {
         window.brython({ debug: 0 });
       }
-      setTimeout(fetchEngineViaXHR, 300);
-      setTimeout(() => {
-        if (overlayEl && !overlayEl.classList.contains("done")) {
-          window._onBrythonReady(false, "Loading asset timeout; memakai runner lokal.");
-        }
-      }, 15000);
+      setTimeout(() => fetchEngineViaXHR(false), 400);
     });
 
     renderFiles();
