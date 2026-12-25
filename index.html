@@ -28,6 +28,30 @@
       border-bottom: 1px solid #1e293b;
     }
 
+    .top-nav {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      background: #0b1120;
+      border-bottom: 1px solid #1f2937;
+    }
+    .nav-link {
+      text-decoration: none;
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #cbd5e1;
+      background: #111827;
+      border: 1px solid #1f2937;
+    }
+    .nav-link.active {
+      background: #1d4ed8;
+      color: #fff;
+      border-color: #2563eb;
+    }
+
     /* Animasi loading sampai Brython siap */
     .loader-overlay {
       position: fixed;
@@ -177,7 +201,13 @@
   </style>
 </head>
 <body>
-  <div class="version-banner">web version beta 3</div>
+  <div class="version-banner">web version beta 2</div>
+
+  <nav class="top-nav" aria-label="Primary">
+    <a class="nav-link active" href="./index.html">Editor</a>
+    <a class="nav-link" href="./info_syntax.html">Syntax</a>
+    <a class="nav-link" href="./more_web.html">More Web</a>
+  </nav>
 
   <div id="loaderOverlay" class="loader-overlay" aria-live="polite">
     <div class="spinner"></div>
