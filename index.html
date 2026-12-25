@@ -228,7 +228,7 @@
   </style>
 </head>
 <body>
-  <div class="version-banner">web version beta 2</div>
+  <div class="version-banner">web version beta 2 · beta2-r3</div>
 
   <nav class="top-nav" aria-label="Primary">
     <a class="nav-link active" href="./index.html">Editor</a>
@@ -299,11 +299,31 @@
         engine_cls = ns.get("PlayCodeEngine")
         if engine_cls is None:
             raise RuntimeError(
-                "PLAYCODE_ERR::Line 1: PlayCodeEngine not found in engine.py.\nFix: Open engine.py and define class PlayCodeEngine.\nsyntax: syntax error"
+                "PLAYCODE_ERR::Line 1: PlayCodeEngine not found in engine.py.\nFix: Open engine.py and define class PlayCodeEngine.\nsyntax: syntax error'
             )
         window._brythonEngine = engine_cls()
 
-    def _normalize_playcode_block(text, default_kind="syntax"):
+    def _smart_fix_for_line(source, line_label, raw_msg, default_hint):
+        lines = str(source or "").splitlines()
+        m = re.match(r"^(\d+)(?:-(\d+))?$", str(line_label or ""))
+        if not m:
+            return default_hint
+        start = int(m.group(1))
+        end = int(m.group(2) or start)
+        snippet = "\n".join(lines[max(0, start - 1):min(len(lines), end)]).strip()
+        if re.search(r"\bemit\s*:", snippet):
+            return 'Remove ":" after emit, use emit "Your text" or emit variable_name.'
+        if re.search(r"\bemit\s+[^\"\n]+$", snippet):
+            return 'Wrap emit text in quotes, e.g. emit "Don\'t give up".'
+        if re.search(r"\bto\s+tpe\s*=", snippet):
+            return 'Fix typo "tpe=" to "type=" (or use set: out match to= a + b).'
+        if "already locked" in raw_msg.lower() or "type change" in raw_msg.lower():
+            var_m = re.search(r"\bset:\s*([A-Za-z_][A-Za-z0-9_]*)\s+to\s+type=", snippet)
+            v = var_m.group(1) if var_m else "var"
+            return 'Remove "set: %s to type=" and update with "name: %s = 150" or "name: %s = \\"text\\"".' % (v, v, v)
+        return default_hint
+
+    def _normalize_playcode_block(text, source="", default_kind="syntax"):
         raw_lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
         footer = None
         line_header = None
@@ -316,23 +336,33 @@
             if re.match(r"^syntax:\s*syntax\s+(error(\s+definition)?|not\s+unavailable)$", ln, re.I):
                 footer = ln
                 continue
-            if re.match(r"^Line\s+\d+:", ln) and line_header is None:
+            if re.match(r"^Line\s+\d+(?:-\d+)?:", ln) and line_header is None:
                 line_header = ln
             elif ln.lower().startswith("fix:") and fix_line is None:
                 fix_line = "Fix: " + ln[4:].strip()
             elif not ln.lower().startswith("fix:"):
                 detail_lines.append(ln)
 
-        if line_header and detail_lines and re.match(r"^Line\s+\d+:\s*$", line_header):
+        if line_header and detail_lines and re.match(r"^Line\s+\d+(?:-\d+)?:\s*$", line_header):
             line_header = line_header + " " + detail_lines.pop(0)
         if not line_header and detail_lines:
             line_header = detail_lines.pop(0)
 
+        line_label = None
+        raw_msg = line_header or ""
+        if line_header:
+            lm = re.match(r"^Line\s+(\d+(?:-\d+)?):\s*(.*)$", line_header)
+            if lm:
+                line_label = lm.group(1)
+                raw_msg = lm.group(2)
+
+        default_fix = fix_line[4:].strip() if fix_line else 'Check the highlighted line, e.g. use "name: hp = 100" or "emit \\"ok\\"".'
+        smart_fix = _smart_fix_for_line(source, line_label, raw_msg, default_fix)
+
         out = []
         if line_header:
             out.append(line_header)
-        if fix_line:
-            out.append(fix_line)
+        out.append("Fix: " + smart_fix)
         if not footer:
             if default_kind == "definition":
                 footer = "syntax: syntax error definition"
@@ -343,7 +373,7 @@
         out.append(footer)
         return "\n".join(out)
 
-    def _extract_playcode_error(exc, tb_text):
+    def _extract_playcode_error(exc, tb_text, source=""):
         kind = getattr(exc, "error_kind", None)
         line_no = getattr(exc, "line_no", None)
         msg = str(getattr(exc, "message", "") or "").strip()
@@ -368,10 +398,10 @@
                 kind = "syntax"
 
         if not msg:
-            m_line = re.search(r"Line\s+(\d+):\s*([^\n]+)", exc_str)
+            m_line = re.search(r"Line\s+(\d+(?:-\d+)?):\s*([^\n]+)", exc_str)
             if m_line:
                 if line_no is None:
-                    line_no = int(m_line.group(1))
+                    line_no = m_line.group(1)
                 candidate = m_line.group(2).strip()
                 if not candidate.lower().startswith("fix:"):
                     msg = candidate
@@ -382,36 +412,41 @@
 
         parts = []
         if line_no is not None:
-            parts.append("Line %d: %s" % (int(line_no), msg or "Invalid PlayCode statement."))
+            parts.append("Line %s: %s" % (str(line_no), msg or "Invalid PlayCode statement."))
         elif msg:
             parts.append(msg)
-        parts.append("Fix: %s" % (hint or 'Check the highlighted line, e.g. use "name: hp = 100" or "emit hp".'))
+        parts.append("Fix: %s" % (hint or 'Check the highlighted line, e.g. use "name: hp = 100" or "emit \\"ok\\"" .'))
         if kind == "definition":
             parts.append("syntax: syntax error definition")
         elif kind == "unavailable":
             parts.append("syntax: syntax not unavailable")
         else:
             parts.append("syntax: syntax error")
-        return _normalize_playcode_block("\n".join(parts), default_kind=kind)
+        return _normalize_playcode_block("\n".join(parts), source=source, default_kind=kind)
 
     def run_with_brython(source):
         eng = getattr(window, "_brythonEngine", None)
         if eng is None:
             raise RuntimeError(
-                'PLAYCODE_ERR::Line 1: Editor engine is not ready yet.\nFix: Reload the page and try again, e.g. use "name: hp = 100" after loading.\nsyntax: syntax error'
+                'PLAYCODE_ERR::Line 1: Editor engine is not ready yet.\nFix: Wait for "The editor engine is ready" and click Run again.\nsyntax: syntax error'
             )
         try:
             return list(eng.run_source(source))
         except Exception as e:
             tb_text = traceback.format_exc()
-            clean = _extract_playcode_error(e, tb_text)
+            clean = _extract_playcode_error(e, tb_text, source=source)
             if clean:
                 raise RuntimeError("PLAYCODE_ERR::" + clean)
+            matches = re.findall(r"line\s+(\d+)", tb_text, re.I)
+            guessed_line = matches[-1] if matches else "1"
             detail = (str(e) or type(e).__name__).strip()
             raise RuntimeError(
-                "PLAYCODE_ERR::Line 1: Unexpected runtime error: "
-                + detail
-                + '\nFix: Check the highlighted line, e.g. use "name: hp = 100" or "emit hp".\nsyntax: syntax error'
+                "PLAYCODE_ERR::"
+                + _normalize_playcode_block(
+                    "Line %s: %s\nFix: Check line %s syntax.\nsyntax: syntax error" % (guessed_line, detail, guessed_line),
+                    source=source,
+                    default_kind="syntax",
+                )
             )
 
     window._mountEngineSource = _mount_engine_source
@@ -419,6 +454,9 @@
   </script>
 
   <script>
+    const BUILD_TAG = "beta2-r3";
+    window._playcodeBuild = BUILD_TAG;
+
     const STORAGE_KEY = "playcode_ide_files_brython_v1";
     const defaultFiles = { "main.playcode": "" };
 
@@ -482,7 +520,7 @@
       for (const ln of lines) {
         if (/^syntax:\s*syntax\s+(error(\s+definition)?|not\s+unavailable)$/i.test(ln)) {
           footer = ln;
-        } else if (/^Line\s+\d+:/i.test(ln) && !lineHeader) {
+        } else if (/^Line\s+\d+(?:-\d+)?:/i.test(ln) && !lineHeader) {
           lineHeader = ln;
         } else if (/^fix:/i.test(ln) && !fixLine) {
           fixLine = "Fix: " + ln.replace(/^fix:\s*/i, "");
@@ -491,7 +529,7 @@
         }
       }
 
-      if (lineHeader && extras.length && /^Line\s+\d+:\s*$/i.test(lineHeader)) {
+      if (lineHeader && extras.length && /^Line\s+\d+(?:-\d+)?:\s*$/i.test(lineHeader)) {
         lineHeader = lineHeader + " " + extras.shift();
       }
       if (!lineHeader && extras.length) {
@@ -525,7 +563,7 @@
       badgeEl.textContent = engineLoaded ? "The editor engine is ready" : "JS FALLBACK";
       badgeEl.className = "badge " + (engineLoaded ? "ready" : "fallback");
       consoleEl.className = "console ok";
-      consoleEl.textContent = message + " Klik Finish untuk menyimpan file.";
+      consoleEl.textContent = `${message} [${BUILD_TAG}] Klik Finish untuk menyimpan file.`;
       hideLoader(
         engineLoaded ? "The editor engine is ready" : "Mode Cadangan Aktif",
         message
@@ -536,7 +574,7 @@
       if (engineLoadStarted) return;
       engineLoadStarted = true;
 
-      const url = "./engine.py?v=" + Date.now();
+      const url = "./engine.py?v=" + Date.now() + "&b=" + BUILD_TAG;
       fetch(url, { cache: "no-store" })
         .then((res) => {
           if (!res.ok) throw new Error("HTTP " + res.status);
