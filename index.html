@@ -209,9 +209,19 @@
     async def init_engine():
         try:
             res = await aio.get("./engine.py")
+            if getattr(res, "status", 200) not in (0, 200):
+                raise RuntimeError(f"Gagal mengambil engine.py (HTTP {res.status})")
+
             code = res.data
-            ns = {}
+            if not isinstance(code, str) or not code.strip():
+                raise RuntimeError("engine.py kosong atau tidak terbaca.")
+
+            ns = {
+                "__name__": "engine",
+                "__package__": "",
+            }
             exec(code, ns)
+
             engine_cls = ns.get("PlayCodeEngine")
             if engine_cls is not None:
                 window._brythonEngine = engine_cls()
@@ -219,7 +229,10 @@
             else:
                 window._onBrythonReady(False, "Brython siap, PlayCodeEngine tidak ditemukan di engine.py.")
         except Exception as exc:
-            window._onBrythonReady(False, f"Brython siap, fallback ke runner lokal ({exc}).")
+            err_name = type(exc).__name__
+            err_msg = getattr(exc, "args", [str(exc)])
+            detail = f"{err_name}: {err_msg[0] if err_msg else exc}"
+            window._onBrythonReady(False, f"Brython siap, fallback ke runner lokal ({detail}).")
 
     def run_with_brython(source):
         eng = getattr(window, "_brythonEngine", None)
@@ -402,7 +415,7 @@
         consoleEl.textContent = res.join("\n") + `\n\n[${activeFile} selesai — ${res.length} output]`;
       } catch (err) {
         consoleEl.className = "console err";
-        consoleEl.textContent = "Error: " + err.message;
+        console.textContent = "Error: " + err.message;
       }
     };
 
