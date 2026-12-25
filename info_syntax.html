@@ -95,77 +95,110 @@
   <main>
     <div>
       <h1>PlayCode Syntax Guide</h1>
-      <p>Complete reference for statements, type casting, arithmetic, and conditionals supported by <code>PlayCodeEngine</code>.</p>
+      <p>Examples and rules for <code>PlayCodeEngine</code> (no spaces in variable names; closing <code>}</code> on its own line before <code>else {</code>).</p>
     </div>
 
     <div class="card">
       <h2>1. Import &amp; Comments</h2>
-      <p>Start every script with an engine import. Use <code>note:</code> for comment lines (blank lines are ignored).</p>
-      <pre>note: Load the PlayCode runtime first
-from playcode import engine</pre>
+      <p>Start scripts with an engine import. Use <code>note:</code> for comment lines.</p>
+      <pre>from playcode import engine
+note: Single-line comment
+
+import playcode.engine
+note: Alternative import syntax</pre>
     </div>
 
     <div class="card">
-      <h2>2. Variable Assignment (<code>name:</code>)</h2>
-      <p>Assign numbers, strings, or combined expressions to variables. Do not use legacy <code>change name:</code>.</p>
+      <h2>2. Variables (<code>name:</code>)</h2>
+      <p>Declare numbers, text, or reassign variables without spaces in names.</p>
       <pre>from playcode import engine
 
-name: A = 12
-name: B = 8
-name: tag = "RESULT: "</pre>
+name: A = 10
+name: B = 25
+name: status = "ready"
+
+name: A = 40
+name: tag = "SCORE:" + A</pre>
     </div>
 
     <div class="card">
-      <h2>3. Type Conversion (<code>set: ... to type=</code>)</h2>
-      <p>Cast an existing variable to <code>num</code> or <code>text</code> before math or string operations.</p>
+      <h2>3. Typed Set (<code>set: ... to type=</code>)</h2>
+      <p>Using bare <code>set: var to type= num|text</code> on an existing variable triggers a definition error; supply a quoted value in parentheses when setting a typed value.</p>
       <pre>from playcode import engine
 
-name: raw_x = "45"
-set: raw_x to type= num
+name: hp = 100
+set: hp to type= num("150")
 
-name: code = 101
-set: code to type= text</pre>
+name: label = "LVL_1"
+set: label to type= text("LVL_2")</pre>
     </div>
 
     <div class="card">
-      <h2>4. Arithmetic Updates (<code>set: ... match to=</code>)</h2>
-      <p>Compute a new variable from a source variable and an operator (<code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, <code>x</code>, <code>X</code>, <code>×</code>, <code>÷</code>).</p>
+      <h2>4. Math Operations (<code>set: ... match to=</code>)</h2>
+      <p>Compute values with <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code> (also <code>x</code>, <code>X</code>, <code>×</code>, <code>÷</code>).</p>
       <pre>from playcode import engine
 
-name: A = 20
-name: B = 5
+name: A = 30
+name: B = 6
 set: sum_ab match to= A + B
-set: diff_ab match to= A - B
-set: prod_ab match to= A * B
-set: quot_ab match to= A / B</pre>
+set: sub_ab match to= A - B
+set: mul_ab match to= A * B
+set: div_ab match to= A / B</pre>
     </div>
 
     <div class="card">
-      <h2>5. Conditionals (<code>when</code> &amp; <code>else</code>)</h2>
-      <p>Compare variables using <code>&gt;=</code>, <code>&lt;=</code>, <code>==</code>, <code>!=</code>, <code>&gt;</code>, or <code>&lt;</code>. Place closing <code>}</code> on its own line before <code>else {</code>.</p>
+      <h2>5. Conditionals (<code>when</code> / <code>else</code>)</h2>
+      <p>Use <code>==</code> and <code>!=</code> for both text and numbers; use <code>&gt;=</code>, <code>&lt;=</code>, <code>&gt;</code>, and <code>&lt;</code> for numbers.</p>
       <pre>from playcode import engine
 
-name: A = 15
-name: B = 10
-set: C match to= A + B
-
-when C &gt;= 25 {
-  emit "BRANCH_A"
+name: mode = "calm"
+when mode == "calm" {
+  emit "SAFE"
 }
 else {
-  emit "BRANCH_B"
+  emit "ALERT"
+}
+
+when mode != "error" {
+  emit "RUNNING"
+}
+else {
+  emit "STOPPED"
+}
+
+name: X = 18
+name: Y = 20
+when X &lt; Y {
+  emit "X_SMALLER"
+}
+else {
+  emit "X_NOT_SMALLER"
 }</pre>
     </div>
 
     <div class="card">
       <h2>6. Output (<code>emit</code>)</h2>
-      <p>Emit literals, variables, or top-level <code>+</code> concatenations to the console output list.</p>
+      <p>Emit text literals, variables, or combined expressions.</p>
       <pre>from playcode import engine
 
-name: A = 7
-name: B = 3
+name: A = 4
+name: B = 9
 set: total match to= A + B
-emit "A+B=" + total</pre>
+emit "DONE"
+emit A
+emit "TOTAL=" + total</pre>
+    </div>
+
+        <div class="card">
+      <h2>7. Error Format</h2>
+      <p>Errors show the line number, a <code>Fix:</code> hint, and either <code>syntax: syntax error</code> or <code>syntax: syntax error definition</code>.</p>
+      <pre>Line 4: Invalid set: format -&gt; set: ...
+Fix: Use 'set: var to type= num|text' or 'set: out match to= a + b'.
+syntax: syntax error
+
+Line 3: Variable 'hp' is already of type num from the start.
+Fix: Use set: hp to type= num("number") to assign a numeric value.
+syntax: syntax error definition</pre>
     </div>
   </main>
 </body>
