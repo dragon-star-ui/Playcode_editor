@@ -24,7 +24,7 @@ class PlayCodeError(Exception):
         if self.error_kind == "definition":
             out.append("syntax: syntax error definition")
         else:
-            out.append("syntax: syntax error")
+            out.append("syntax: syntax not unavailable")
         return "\n".join(out)
 
 
@@ -40,11 +40,13 @@ class PlayCodeEngine:
 
     def __init__(self):
         self.vars = {}
+        self.locked_types = {}
         self.outputs = []
         self.engine_imported = False
 
     def run_source(self, source):
         self.vars = {}
+        self.locked_types = {}
         self.outputs = []
         self.engine_imported = False
 
@@ -99,7 +101,10 @@ class PlayCodeEngine:
                         fix_hint="Use letters, numbers, or underscores with no spaces (e.g. main_hp).",
                         error_kind="syntax",
                     )
-                self.vars[var_name] = self._eval_expr(expr.strip(), line_no)
+                val = self._eval_expr(expr.strip(), line_no)
+                self.vars[var_name] = val
+                if var_name not in self.locked_types:
+                    self.locked_types[var_name] = self._detect_type(val)
                 i += 1
                 continue
 
@@ -156,7 +161,6 @@ class PlayCodeEngine:
         if typed_val_match:
             var_name = typed_val_match.group(1)
             target_type = typed_val_match.group(2)
-            raw_val = typed_val_match.group(3)
             if var_name not in self.vars:
                 raise PlayCodeError(
                     "Variable is not defined: %s" % var_name,
@@ -164,11 +168,13 @@ class PlayCodeEngine:
                     fix_hint="Declare it first with: name: %s = ..." % var_name,
                     error_kind="definition",
                 )
-            if target_type == "num":
-                self.vars[var_name] = self._to_number(raw_val, line_no)
-            else:
-                self.vars[var_name] = raw_val
-            return
+            locked = self.locked_types.get(var_name, self._detect_type(self.vars[var_name]))
+            raise PlayCodeError(
+                "Variable '%s' is already locked to type %s." % (var_name, locked),
+                line_no=line_no,
+                fix_hint="Reassign directly with: name: %s = ..." % var_name,
+                error_kind="definition",
+            )
 
         type_match = re.match(
             r"^([A-Za-z_][A-Za-z0-9_]*)\s+to\s+type=\s*(num|text)$",
@@ -183,21 +189,21 @@ class PlayCodeEngine:
                     fix_hint="Declare it first with: name: %s = ..." % var_name,
                     error_kind="definition",
                 )
-            current_type = self._detect_type(self.vars[var_name])
-            if target_type == "num":
-                hint = 'Use set: %s to type= num("number") to assign a numeric value.' % var_name
-            else:
-                hint = 'Use set: %s to type= text("text") to assign a text value.' % var_name
-
-            if current_type == target_type:
-                msg = "Variable '%s' is already of type %s from the start." % (var_name, current_type)
+            locked = self.locked_types.get(var_name, self._detect_type(self.vars[var_name]))
+            if locked == target_type:
+                msg = "Variable '%s' is already locked to type %s." % (var_name, locked)
             else:
                 msg = "Type change for '%s' from %s to %s is not allowed." % (
                     var_name,
-                    current_type,
+                    locked,
                     target_type,
                 )
-            raise PlayCodeError(msg, line_no=line_no, fix_hint=hint, error_kind="definition")
+            raise PlayCodeError(
+                msg,
+                line_no=line_no,
+                fix_hint="Reassign directly with: name: %s = ..." % var_name,
+                error_kind="definition",
+            )
 
         math_match = re.match(
             r"^([A-Za-z_][A-Za-z0-9_]*)\s+match\s+to=\s*([A-Za-z_][A-Za-z0-9_]*)\s*([+\-xX*/])\s*(.+)$",
@@ -241,13 +247,16 @@ class PlayCodeEngine:
                     error_kind="syntax",
                 )
 
-            self.vars[target_var] = self._clean_number(result)
+            cleaned = self._clean_number(result)
+            self.vars[target_var] = cleaned
+            if target_var not in self.locked_types:
+                self.locked_types[target_var] = "num"
             return
 
         raise PlayCodeError(
             "Invalid set: format -> set: %s" % body,
             line_no=line_no,
-            fix_hint="Use 'set: var to type= num|text' or 'set: out match to= a + b'.",
+            fix_hint="Use 'set: out match to= a + b' or reassign with 'name: var = ...'.",
             error_kind="syntax",
         )
 
