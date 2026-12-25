@@ -52,7 +52,6 @@
       border-color: #2563eb;
     }
 
-    /* Animasi loading sampai Brython siap */
     .loader-overlay {
       position: fixed;
       inset: 0;
@@ -273,6 +272,8 @@
         try:
             return list(eng.run_source(source))
         except Exception as e:
+            if type(e).__name__ == "PlayCodeError":
+                raise RuntimeError(str(e))
             raise RuntimeError(traceback.format_exc()) from e
 
     window._mountEngineSource = _mount_engine_source
@@ -301,6 +302,10 @@
 
     function formatErr(err) {
       if (!err) return "Error tidak diketahui";
+      if (typeof err === "string") return err;
+      if (err.message && (err.message.includes("syntax: syntax error") || err.message.startsWith("Line "))) {
+        return err.message;
+      }
       const parts = [];
       if (err.name) parts.push("name=" + err.name);
       if (err.message) parts.push("message=" + err.message);
