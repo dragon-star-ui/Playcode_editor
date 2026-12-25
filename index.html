@@ -218,36 +218,18 @@
   <script src="https://cdn.jsdelivr.net/npm/brython@3.11.1/brython_stdlib.js"></script>
 
   <script type="text/python">
-    from browser import aio, window
+    from browser import window
 
-    async def init_engine():
-        try:
-            cache_buster = int(window.Date.now())
-            res = await aio.get(f"./engine.py?v={cache_buster}")
-            if getattr(res, "status", 200) not in (0, 200):
-                raise RuntimeError(f"Gagal mengambil engine.py (HTTP {res.status})")
-
-            code = res.data
-            if not isinstance(code, str) or not code.strip():
-                raise RuntimeError("engine.py kosong atau tidak terbaca.")
-
-            ns = {
-                "__name__": "engine",
-                "__package__": "",
-            }
-            exec(code, ns)
-
-            engine_cls = ns.get("PlayCodeEngine")
-            if engine_cls is not None:
-                window._brythonEngine = engine_cls()
-                window._onBrythonReady(True, "Brython siap + engine.py termuat.")
-            else:
-                window._onBrythonReady(False, "Brython siap, PlayCodeEngine tidak ditemukan di engine.py.")
-        except Exception as exc:
-            err_name = type(exc).__name__
-            err_msg = getattr(exc, "args", [str(exc)])
-            detail = f"{err_name}: {err_msg[0] if err_msg else exc}"
-            window._onBrythonReady(False, f"Brython siap, fallback ke runner lokal ({detail}).")
+    def _mount_engine_source(code):
+        ns = {
+            "__name__": "playcode_engine_module",
+            "__package__": "",
+        }
+        exec(code, ns)
+        engine_cls = ns.get("PlayCodeEngine")
+        if engine_cls is None:
+            raise RuntimeError("PlayCodeEngine tidak ditemukan di engine.py.")
+        window._brythonEngine = engine_cls()
 
     def run_with_brython(source):
         eng = getattr(window, "_brythonEngine", None)
@@ -255,8 +237,8 @@
             raise RuntimeError("Engine Python Brython belum aktif.")
         return list(eng.run_source(source))
 
+    window._mountEngineSource = _mount_engine_source
     window._runPlayCodeBrython = run_with_brython
-    aio.run(init_engine())
   </script>
 
   <script>
@@ -268,6 +250,7 @@
     if (!files[activeFile]) files[activeFile] = "";
 
     let brythonReady = false;
+    let engineLoadStarted = false;
 
     const overlayEl = document.getElementById("loaderOverlay");
     const loaderTitleEl = document.getElementById("loaderTitle");
@@ -295,6 +278,30 @@
         message
       );
     };
+
+    function fetchEngineViaXHR() {
+      if (engineLoadStarted) return;
+      engineLoadStarted = true;
+
+      const url = "./engine.py?v=" + Date.now();
+      fetch(url, { cache: "no-store" })
+        .then((res) => {
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          return res.text();
+        })
+        .then((code) => {
+          if (!code || !code.trim()) throw new Error("engine.py kosong.");
+          if (typeof window._mountEngineSource !== "function") {
+            throw new Error("Bridge _mountEngineSource belum siap.");
+          }
+          window._mountEngineSource(code);
+          window._onBrythonReady(true, "Brython siap + engine.py termuat.");
+        })
+        .catch((err) => {
+          const detail = err && err.message ? err.message : String(err);
+          window._onBrythonReady(false, "Brython siap, fallback ke runner lokal (" + detail + ").");
+        });
+    }
 
     function toPlayCodeName(raw) {
       const cleaned = (raw || "").trim().replace(/[\\/]/g, "").replace(/\.[^.]+$/, "");
@@ -430,7 +437,7 @@
         consoleEl.textContent = res.join("\n") + `\n\n[${activeFile} selesai — ${res.length} output]`;
       } catch (err) {
         consoleEl.className = "console err";
-        consoleEl.textContent = "Error: " + err.message;
+        console.textContent = "Error: " + err.message;
       }
     };
 
@@ -438,6 +445,7 @@
       if (typeof window.brython === "function") {
         window.brython({ debug: 0 });
       }
+      setTimeout(fetchEngineViaXHR, 300);
       setTimeout(() => {
         if (overlayEl && !overlayEl.classList.contains("done")) {
           window._onBrythonReady(false, "Brython timeout/gagal dimuat; memakai fallback.");
