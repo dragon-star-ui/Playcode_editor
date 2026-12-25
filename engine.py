@@ -4,6 +4,27 @@ import re
 class PlayCodeError(Exception):
     """Error khusus untuk sintaks atau eksekusi PlayCode."""
 
+    def __init__(self, message, line_no=None, fix_hint=None, error_kind="syntax"):
+        self.message = message
+        self.line_no = line_no
+        self.fix_hint = fix_hint
+        self.error_kind = error_kind
+        super().__init__(self.format_message())
+
+    def format_message(self):
+        out = []
+        if self.line_no is not None:
+            out.append("Line %d: %s" % (self.line_no, self.message))
+        else:
+            out.append(self.message)
+        if self.fix_hint:
+            out.append("Fix: %s" % self.fix_hint)
+        if self.error_kind == "definition":
+            out.append("syntax: syntax error definition")
+        else:
+            out.append("syntax: syntax error")
+        return "\n".join(out)
+
 
 class _BlockResult:
     def __init__(self, lines, end_idx, trailing_else):
@@ -26,12 +47,13 @@ class PlayCodeEngine:
         self.engine_imported = False
 
         lines = str(source or "").splitlines()
-        self._execute_block(lines, 0, len(lines))
+        self._execute_block(lines, 0, len(lines), line_offset=1)
         return list(self.outputs)
 
-    def _execute_block(self, lines, start, end):
+    def _execute_block(self, lines, start, end, line_offset=1):
         i = start
         while i < end:
+            line_no = line_offset + i
             raw = lines[i]
             line = raw.strip()
 
@@ -46,58 +68,108 @@ class PlayCodeEngine:
 
             if not self.engine_imported:
                 raise PlayCodeError(
-                    'Library belum di-import. Tambahkan "from playcode import engine" di atas.'
+                    "Library belum di-import.",
+                    line_no=line_no,
+                    fix_hint='Tambahkan "from playcode import engine" di baris paling atas.',
+                    error_kind="syntax",
                 )
 
             if line.startswith("set:"):
-                self._handle_set(line[4:].strip())
+                self._handle_set(line[4:].strip(), line_no)
                 i += 1
                 continue
 
-            if line.startswith("name:") or line.startswith("change name:"):
-                body = (
-                    line[len("change name:") :]
-                    if line.startswith("change name:")
-                    else line[len("name:") :]
-                ).strip()
+            if line.startswith("name:"):
+                body = line[len("name:") :].strip()
                 if "=" not in body:
-                    raise PlayCodeError("Format assignment tidak valid: " + line)
+                    raise PlayCodeError(
+                        "Format assignment tidak valid: %s" % line,
+                        line_no=line_no,
+                        fix_hint="Gunakan format: name: nama_variabel = nilai",
+                        error_kind="syntax",
+                    )
                 var_name, expr = body.split("=", 1)
-                self.vars[var_name.strip()] = self._eval_expr(expr.strip())
+                var_name = var_name.strip()
+                if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", var_name):
+                    raise PlayCodeError(
+                        "Nama variabel tidak valid: %s" % var_name,
+                        line_no=line_no,
+                        fix_hint="Gunakan huruf/angka/underscore tanpa spasi, contoh: main_hp",
+                        error_kind="syntax",
+                    )
+                self.vars[var_name] = self._eval_expr(expr.strip(), line_no)
                 i += 1
                 continue
 
             if line.startswith("emit "):
-                val = self._eval_expr(line[5:].strip())
+                val = self._eval_expr(line[5:].strip(), line_no)
                 self.outputs.append(self._format_value(val))
                 i += 1
                 continue
 
             when_match = re.match(r"^when\s+(.+?)\s*\{$", line)
             if when_match:
-                cond = self._eval_condition(when_match.group(1).strip())
+                cond = self._eval_condition(when_match.group(1).strip(), line_no)
                 if_res = self._extract_brace_block(lines, i, end)
                 else_lines = []
                 next_idx = if_res.end_idx
+                else_offset = line_offset + if_res.end_idx
 
                 if if_res.trailing_else:
-                    else_res = self._extract_brace_block(lines, if_res.end_idx - 1, end)
+                    else_start = if_res.end_idx - 1
+                    else_res = self._extract_brace_block(lines, else_start, end)
                     else_lines = else_res.lines
                     next_idx = else_res.end_idx
+                    else_offset = line_offset + else_start + 1
                 elif next_idx < end and re.match(r"^else\s*\{$", lines[next_idx].strip()):
-                    else_res = self._extract_brace_block(lines, next_idx, end)
+                    else_start = next_idx
+                    else_res = self._extract_brace_block(lines, else_start, end)
                     else_lines = else_res.lines
                     next_idx = else_res.end_idx
+                    else_offset = line_offset + else_start + 1
 
                 chosen = if_res.lines if cond else else_lines
-                self._execute_block(chosen, 0, len(chosen))
+                chosen_offset = (line_offset + i + 1) if cond else else_offset
+                self._execute_block(chosen, 0, len(chosen), line_offset=chosen_offset)
                 i = next_idx
                 continue
 
-            raise PlayCodeError("Perintah tidak dikenali: " + line)
+            raise PlayCodeError(
+                "Perintah tidak dikenali: %s" % line,
+                line_no=line_no,
+                fix_hint="Periksa ejaan perintah (note:, name:, set:, emit, when, else).",
+                error_kind="syntax",
+            )
 
-    def _handle_set(self, body):
-        # Pola 1: set: <var> to type= num|text
+    def _detect_type(self, value):
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return "num"
+        return "text"
+
+    def _handle_set(self, body, line_no):
+        # Pola 1a: set: <var> to type= num("123") | text("abc")
+        typed_val_match = re.match(
+            r'^([A-Za-z_][A-Za-z0-9_]*)\s+to\s+type=\s*(num|text)\("([^"]*)"\)$',
+            body,
+        )
+        if typed_val_match:
+            var_name = typed_val_match.group(1)
+            target_type = typed_val_match.group(2)
+            raw_val = typed_val_match.group(3)
+            if var_name not in self.vars:
+                raise PlayCodeError(
+                    "Variabel belum ada: %s" % var_name,
+                    line_no=line_no,
+                    fix_hint="Deklarasikan dulu dengan: name: %s = ..." % var_name,
+                    error_kind="definition",
+                )
+            if target_type == "num":
+                self.vars[var_name] = self._to_number(raw_val, line_no)
+            else:
+                self.vars[var_name] = raw_val
+            return
+
+        # Pola 1b: set: <var> to type= num|text
         type_match = re.match(
             r"^([A-Za-z_][A-Za-z0-9_]*)\s+to\s+type=\s*(num|text)$",
             body,
@@ -105,13 +177,27 @@ class PlayCodeEngine:
         if type_match:
             var_name, target_type = type_match.group(1), type_match.group(2)
             if var_name not in self.vars:
-                raise PlayCodeError("Variabel belum ada: " + var_name)
-            current = self.vars[var_name]
+                raise PlayCodeError(
+                    "Variabel belum ada: %s" % var_name,
+                    line_no=line_no,
+                    fix_hint="Deklarasikan dulu dengan: name: %s = ..." % var_name,
+                    error_kind="definition",
+                )
+            current_type = self._detect_type(self.vars[var_name])
             if target_type == "num":
-                self.vars[var_name] = self._to_number(current)
+                hint = 'Gunakan set: %s to type= num("angka") untuk mengisi nilai angka.' % var_name
             else:
-                self.vars[var_name] = self._format_value(current)
-            return
+                hint = 'Gunakan set: %s to type= text("teks") untuk mengisi nilai teks.' % var_name
+
+            if current_type == target_type:
+                msg = "Variabel '%s' sudah bertipe %s sejak awal." % (var_name, current_type)
+            else:
+                msg = "Perubahan tipe '%s' dari %s ke %s ditolak." % (
+                    var_name,
+                    current_type,
+                    target_type,
+                )
+            raise PlayCodeError(msg, line_no=line_no, fix_hint=hint, error_kind="definition")
 
         # Pola 2: set: <target> match to= <src> <op> <value>
         math_match = re.match(
@@ -122,11 +208,16 @@ class PlayCodeEngine:
             target_var = math_match.group(1)
             src_var = math_match.group(2)
             op = self._normalize_op(math_match.group(3))
-            rhs = self._to_number(self._eval_expr(math_match.group(4).strip()))
+            rhs = self._to_number(self._eval_expr(math_match.group(4).strip(), line_no), line_no)
 
             if src_var not in self.vars:
-                raise PlayCodeError("Variabel sumber belum ada: " + src_var)
-            lhs = self._to_number(self.vars[src_var])
+                raise PlayCodeError(
+                    "Variabel sumber belum ada: %s" % src_var,
+                    line_no=line_no,
+                    fix_hint="Pastikan '%s' sudah di-assign sebelum dipakai di set:." % src_var,
+                    error_kind="definition",
+                )
+            lhs = self._to_number(self.vars[src_var], line_no)
 
             if op == "+":
                 result = lhs + rhs
@@ -136,15 +227,30 @@ class PlayCodeEngine:
                 result = lhs * rhs
             elif op == "/":
                 if rhs == 0:
-                    raise PlayCodeError("Pembagian dengan nol.")
+                    raise PlayCodeError(
+                        "Pembagian dengan nol.",
+                        line_no=line_no,
+                        fix_hint="Ubah pembagi agar tidak bernilai 0.",
+                        error_kind="definition",
+                    )
                 result = lhs / rhs
             else:
-                raise PlayCodeError("Operator tidak didukung: " + op)
+                raise PlayCodeError(
+                    "Operator tidak didukung: %s" % op,
+                    line_no=line_no,
+                    fix_hint="Gunakan operator +, -, *, atau /.",
+                    error_kind="syntax",
+                )
 
             self.vars[target_var] = self._clean_number(result)
             return
 
-        raise PlayCodeError("Format set: tidak valid -> set: " + body)
+        raise PlayCodeError(
+            "Format set: tidak valid -> set: %s" % body,
+            line_no=line_no,
+            fix_hint="Gunakan 'set: var to type= num|text' atau 'set: out match to= a + b'.",
+            error_kind="syntax",
+        )
 
     @staticmethod
     def _normalize_op(op):
@@ -154,7 +260,7 @@ class PlayCodeEngine:
             return "/"
         return op
 
-    def _eval_expr(self, expr):
+    def _eval_expr(self, expr, line_no):
         trimmed = expr.strip()
         if not trimmed:
             return ""
@@ -172,7 +278,7 @@ class PlayCodeEngine:
             evaluated = [self._eval_single(p.strip()) for p in parts]
             if any(isinstance(v, str) for v in evaluated):
                 return "".join(self._format_value(v) for v in evaluated)
-            total = sum(self._to_number(v) for v in evaluated)
+            total = sum(self._to_number(v, line_no) for v in evaluated)
             return self._clean_number(total)
 
         return self._eval_single(trimmed)
@@ -187,7 +293,7 @@ class PlayCodeEngine:
         except ValueError:
             return token
 
-    def _eval_condition(self, cond):
+    def _eval_condition(self, cond, line_no):
         normalized = cond.replace("×", "*").replace("÷", "/")
         m = re.match(
             r"^([A-Za-z_][A-Za-z0-9_]*)\s*(>=|<=|==|!=|>|<)\s*(.+)$",
@@ -196,25 +302,39 @@ class PlayCodeEngine:
         if m:
             var_name, op, rhs_raw = m.group(1), m.group(2), m.group(3).strip()
             if var_name not in self.vars:
-                raise PlayCodeError("Variabel belum ada: " + var_name)
-            lhs = self._to_number(self.vars[var_name])
-            rhs = self._to_number(self._eval_expr(rhs_raw))
-            if op == ">=":
-                return lhs >= rhs
-            if op == "<=":
-                return lhs <= rhs
+                raise PlayCodeError(
+                    "Variabel belum ada: %s" % var_name,
+                    line_no=line_no,
+                    fix_hint="Deklarasikan '%s' sebelum dipakai di kondisi when." % var_name,
+                    error_kind="definition",
+                )
+            lhs = self.vars[var_name]
+            rhs = self._eval_expr(rhs_raw, line_no)
+
             if op == "==":
-                return lhs == rhs
+                if isinstance(lhs, str) or isinstance(rhs, str):
+                    return self._format_value(lhs) == self._format_value(rhs)
+                return self._to_number(lhs, line_no) == self._to_number(rhs, line_no)
+
             if op == "!=":
-                return lhs != rhs
+                if isinstance(lhs, str) or isinstance(rhs, str):
+                    return self._format_value(lhs) != self._format_value(rhs)
+                return self._to_number(lhs, line_no) != self._to_number(rhs, line_no)
+
+            lhs_num = self._to_number(lhs, line_no)
+            rhs_num = self._to_number(rhs, line_no)
+            if op == ">=":
+                return lhs_num >= rhs_num
+            if op == "<=":
+                return lhs_num <= rhs_num
             if op == ">":
-                return lhs > rhs
+                return lhs_num > rhs_num
             if op == "<":
-                return lhs < rhs
-        return bool(self._eval_expr(normalized))
+                return lhs_num < rhs_num
+        return bool(self._eval_expr(normalized, line_no))
 
     @staticmethod
-    def _to_number(val):
+    def _to_number(val, line_no):
         if isinstance(val, bool):
             return 1.0 if val else 0.0
         if isinstance(val, (int, float)):
@@ -222,7 +342,12 @@ class PlayCodeEngine:
         try:
             return float(str(val).strip())
         except ValueError as exc:
-            raise PlayCodeError("Nilai tidak bisa dijadikan num: " + repr(val)) from exc
+            raise PlayCodeError(
+                "Nilai tidak bisa dijadikan num: %r" % (val,),
+                line_no=line_no,
+                fix_hint="Pastikan nilai berisi angka valid.",
+                error_kind="definition",
+            ) from exc
 
     @staticmethod
     def _clean_number(num):
