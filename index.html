@@ -177,7 +177,7 @@
   </style>
 </head>
 <body>
-  <div class="version-banner">web version beta 1</div>
+  <div class="version-banner">web version beta 2</div>
 
   <div id="loaderOverlay" class="loader-overlay" aria-live="polite">
     <div class="spinner"></div>
@@ -261,6 +261,17 @@
     const activeNameEl = document.getElementById("activeName");
     const editorEl = document.getElementById("editor");
     const consoleEl = document.getElementById("console");
+
+    window.addEventListener("error", (e) => {
+      consoleEl.className = "console err";
+      consoleEl.textContent = "JS Error: " + (e.message || e.type);
+    });
+
+    window.addEventListener("unhandledrejection", (e) => {
+      const reason = e.reason && e.reason.message ? e.reason.message : e.reason;
+      consoleEl.className = "console err";
+      consoleEl.textContent = "Promise Error: " + reason;
+    });
 
     function hideLoader(title, sub) {
       loaderTitleEl.textContent = title;
