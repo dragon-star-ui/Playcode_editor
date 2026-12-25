@@ -398,12 +398,33 @@
       lineNumbersEl.scrollTop = editorEl.scrollTop;
     }
 
+    function extractErrorText(err) {
+      if (!err) return "";
+      if (typeof err === "string") return err;
+      const candidates = [];
+      if (typeof err.message === "string" && err.message) candidates.push(err.message);
+      if (typeof err.info === "string" && err.info) candidates.push(err.info);
+      if (Array.isArray(err.args) && err.args.length) {
+        candidates.push(err.args.map((x) => String(x)).join("\n"));
+      }
+      if (err.reason) {
+        const r = extractErrorText(err.reason);
+        if (r) candidates.push(r);
+      }
+      try {
+        const s = String(err);
+        if (s && s !== "[object Object]") candidates.push(s);
+      } catch (_) {}
+      return candidates.join("\n").trim();
+    }
+
     function formatErr(err) {
-      if (!err) return "Unknown error.\nsyntax: syntax error";
-      const rawMsg = typeof err === "string" ? err : (err.message || "");
+      const rawMsg = extractErrorText(err);
+      if (!rawMsg) {
+        return "Execution failed in Brython.\nsyntax: syntax error";
+      }
       const idx = rawMsg.indexOf("PLAYCODE_ERR::");
       const text = (idx !== -1 ? rawMsg.slice(idx + "PLAYCODE_ERR::".length) : rawMsg).trim();
-      if (!text) return "Unknown error.\nsyntax: syntax error";
       if (/syntax:\s*syntax error(\s+definition)?/i.test(text)) {
         return text;
       }
