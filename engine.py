@@ -1,39 +1,35 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
 import re
-from typing import Any
 
 
 class PlayCodeError(Exception):
     """Error khusus untuk sintaks atau eksekusi PlayCode."""
 
 
-@dataclass
 class _BlockResult:
-    lines: list[str]
-    end_idx: int
-    trailing_else: bool
+    def __init__(self, lines, end_idx, trailing_else):
+        self.lines = lines
+        self.end_idx = end_idx
+        self.trailing_else = trailing_else
 
 
 class PlayCodeEngine:
-    """Engine PlayCode versi Python untuk paket `playcode/`."""
+    """Engine PlayCode versi Brython (alur disamakan dengan Pydroid 3)."""
 
-    def __init__(self) -> None:
-        self.vars: dict[str, Any] = {}
-        self.outputs: list[str] = []
-        self.engine_imported: bool = False
-
-    def run_source(self, source: str) -> list[str]:
+    def __init__(self):
         self.vars = {}
         self.outputs = []
         self.engine_imported = False
 
-        lines = source.splitlines()
+    def run_source(self, source):
+        self.vars = {}
+        self.outputs = []
+        self.engine_imported = False
+
+        lines = str(source or "").splitlines()
         self._execute_block(lines, 0, len(lines))
         return list(self.outputs)
 
-    def _execute_block(self, lines: list[str], start: int, end: int) -> None:
+    def _execute_block(self, lines, start, end):
         i = start
         while i < end:
             raw = lines[i]
@@ -65,7 +61,7 @@ class PlayCodeEngine:
                     else line[len("name:") :]
                 ).strip()
                 if "=" not in body:
-                    raise PlayCodeError(f"Format assignment tidak valid: {line}")
+                    raise PlayCodeError("Format assignment tidak valid: " + line)
                 var_name, expr = body.split("=", 1)
                 self.vars[var_name.strip()] = self._eval_expr(expr.strip())
                 i += 1
@@ -81,7 +77,7 @@ class PlayCodeEngine:
             if when_match:
                 cond = self._eval_condition(when_match.group(1).strip())
                 if_res = self._extract_brace_block(lines, i, end)
-                else_lines: list[str] = []
+                else_lines = []
                 next_idx = if_res.end_idx
 
                 if if_res.trailing_else:
@@ -98,9 +94,9 @@ class PlayCodeEngine:
                 i = next_idx
                 continue
 
-            raise PlayCodeError(f"Perintah tidak dikenali: {line}")
+            raise PlayCodeError("Perintah tidak dikenali: " + line)
 
-    def _handle_set(self, body: str) -> None:
+    def _handle_set(self, body):
         # Pola 1: set: <var> to type= num|text
         type_match = re.match(
             r"^([A-Za-z_][A-Za-z0-9_]*)\s+to\s+type=\s*(num|text)$",
@@ -109,7 +105,7 @@ class PlayCodeEngine:
         if type_match:
             var_name, target_type = type_match.group(1), type_match.group(2)
             if var_name not in self.vars:
-                raise PlayCodeError(f"Variabel belum ada: {var_name}")
+                raise PlayCodeError("Variabel belum ada: " + var_name)
             current = self.vars[var_name]
             if target_type == "num":
                 self.vars[var_name] = self._to_number(current)
@@ -119,8 +115,8 @@ class PlayCodeEngine:
 
         # Pola 2: set: <target> match to= <src> <op> <value>
         math_match = re.match(
-            r"^([A-Za-z_][A-Za-z0-9_]*)\s+match\s+to=\s*([A-Za-z_][A-Za-z0-9_]*)\s*([+\-×÷*/])\s*(.+)$",
-            body,
+            r"^([A-Za-z_][A-Za-z0-9_]*)\s+match\s+to=\s*([A-Za-z_][A-Za-z0-9_]*)\s*([+\-xX*/])\s*(.+)$",
+            body.replace("×", "x").replace("÷", "/"),
         )
         if math_match:
             target_var = math_match.group(1)
@@ -129,7 +125,7 @@ class PlayCodeEngine:
             rhs = self._to_number(self._eval_expr(math_match.group(4).strip()))
 
             if src_var not in self.vars:
-                raise PlayCodeError(f"Variabel sumber belum ada: {src_var}")
+                raise PlayCodeError("Variabel sumber belum ada: " + src_var)
             lhs = self._to_number(self.vars[src_var])
 
             if op == "+":
@@ -143,22 +139,22 @@ class PlayCodeEngine:
                     raise PlayCodeError("Pembagian dengan nol.")
                 result = lhs / rhs
             else:
-                raise PlayCodeError(f"Operator tidak didukung: {op}")
+                raise PlayCodeError("Operator tidak didukung: " + op)
 
             self.vars[target_var] = self._clean_number(result)
             return
 
-        raise PlayCodeError(f"Format set: tidak valid -> set: {body}")
+        raise PlayCodeError("Format set: tidak valid -> set: " + body)
 
     @staticmethod
-    def _normalize_op(op: str) -> str:
-        if op == "×":
+    def _normalize_op(op):
+        if op in ("×", "x", "X"):
             return "*"
         if op == "÷":
             return "/"
         return op
 
-    def _eval_expr(self, expr: str) -> Any:
+    def _eval_expr(self, expr):
         trimmed = expr.strip()
         if not trimmed:
             return ""
@@ -181,7 +177,7 @@ class PlayCodeEngine:
 
         return self._eval_single(trimmed)
 
-    def _eval_single(self, token: str) -> Any:
+    def _eval_single(self, token):
         if token.startswith('"') and token.endswith('"') and len(token) >= 2:
             return token[1:-1]
         if token in self.vars:
@@ -191,13 +187,8 @@ class PlayCodeEngine:
         except ValueError:
             return token
 
-    def _eval_condition(self, cond: str) -> bool:
-        normalized = (
-            cond.replace("×", "*")
-            .replace("÷", "/")
-            .replace(" and ", " and ")
-            .replace(" or ", " or ")
-        )
+    def _eval_condition(self, cond):
+        normalized = cond.replace("×", "*").replace("÷", "/")
         m = re.match(
             r"^([A-Za-z_][A-Za-z0-9_]*)\s*(>=|<=|==|!=|>|<)\s*(.+)$",
             normalized,
@@ -205,22 +196,25 @@ class PlayCodeEngine:
         if m:
             var_name, op, rhs_raw = m.group(1), m.group(2), m.group(3).strip()
             if var_name not in self.vars:
-                raise PlayCodeError(f"Variabel belum ada: {var_name}")
+                raise PlayCodeError("Variabel belum ada: " + var_name)
             lhs = self._to_number(self.vars[var_name])
             rhs = self._to_number(self._eval_expr(rhs_raw))
-            ops = {
-                ">=": lhs >= rhs,
-                "<=": lhs <= rhs,
-                "==": lhs == rhs,
-                "!=": lhs != rhs,
-                ">": lhs > rhs,
-                "<": lhs < rhs,
-            }
-            return ops[op]
+            if op == ">=":
+                return lhs >= rhs
+            if op == "<=":
+                return lhs <= rhs
+            if op == "==":
+                return lhs == rhs
+            if op == "!=":
+                return lhs != rhs
+            if op == ">":
+                return lhs > rhs
+            if op == "<":
+                return lhs < rhs
         return bool(self._eval_expr(normalized))
 
     @staticmethod
-    def _to_number(val: Any) -> float:
+    def _to_number(val):
         if isinstance(val, bool):
             return 1.0 if val else 0.0
         if isinstance(val, (int, float)):
@@ -228,23 +222,23 @@ class PlayCodeEngine:
         try:
             return float(str(val).strip())
         except ValueError as exc:
-            raise PlayCodeError(f"Nilai tidak bisa dijadikan num: {val!r}") from exc
+            raise PlayCodeError("Nilai tidak bisa dijadikan num: " + repr(val)) from exc
 
     @staticmethod
-    def _clean_number(num: float) -> int | float:
-        if num.is_integer():
+    def _clean_number(num):
+        if float(num).is_integer():
             return int(num)
         return num
 
     @staticmethod
-    def _format_value(val: Any) -> str:
+    def _format_value(val):
         if isinstance(val, float) and val.is_integer():
             return str(int(val))
         return str(val)
 
     @staticmethod
-    def _split_top_level_plus(expr: str) -> list[str]:
-        parts: list[str] = []
+    def _split_top_level_plus(expr):
+        parts = []
         in_quotes = False
         start = 0
         for idx, ch in enumerate(expr):
@@ -256,12 +250,12 @@ class PlayCodeEngine:
         parts.append(expr[start:])
         return parts
 
-    def _count_top_level_plus(self, expr: str) -> int:
+    def _count_top_level_plus(self, expr):
         return len(self._split_top_level_plus(expr)) - 1
 
     @staticmethod
-    def _extract_brace_block(lines: list[str], start_idx: int, end: int) -> _BlockResult:
-        block: list[str] = []
+    def _extract_brace_block(lines, start_idx, end):
+        block = []
         depth = 0
         i = start_idx
         trailing_else = False
@@ -290,4 +284,4 @@ class PlayCodeEngine:
             block.append(raw)
             i += 1
 
-        return _BlockResult(lines=block, end_idx=i, trailing_else=trailing_else)
+        return _BlockResult(block, i, trailing_else)
