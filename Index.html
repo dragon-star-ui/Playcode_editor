@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PlayCode IDE</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0b1120;
+      color: #e2e8f0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Animasi loading sampai Brython siap */
+    .loader-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(2, 6, 23, 0.94);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 24px;
+      text-align: center;
+      transition: opacity 0.25s ease;
+    }
+    .loader-overlay.done {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .spinner {
+      width: 48px;
+      height: 48px;
+      border: 4px solid #1e293b;
+      border-top-color: #34d399;
+      border-radius: 50%;
+      animation: spin 0.85s linear infinite;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    .loader-title { font-weight: 700; font-size: 16px; color: #f8fafc; }
+    .loader-sub { font-size: 13px; color: #94a3b8; max-width: 320px; }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      background: #111827;
+      border-bottom: 1px solid #1f2937;
+    }
+    .brand { display: flex; gap: 8px; align-items: center; font-weight: 700; font-size: 14px; }
+    .badge {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #1e293b;
+      color: #fbbf24;
+    }
+    .badge.ready { background: #064e3b; color: #6ee7b7; }
+    .badge.fallback { background: #451a03; color: #fdba74; }
+    .actions { display: flex; gap: 8px; }
+    input, button, textarea { font-family: inherit; }
+    button {
+      border: 0;
+      border-radius: 6px;
+      padding: 7px 12px;
+      font-weight: 600;
+      cursor: pointer;
+      background: #2563eb;
+      color: #fff;
+      font-size: 13px;
+    }
+    button.finish { background: #059669; }
+    button.secondary { background: #334155; }
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 190px 1fr;
+      min-height: 0;
+    }
+    .sidebar {
+      background: #0f172a;
+      border-right: 1px solid #1f2937;
+      display: flex;
+      flex-direction: column;
+    }
+    .sidebar-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 10px;
+      border-bottom: 1px solid #1f2937;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .file-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 6px;
+      overflow: auto;
+    }
+    .file-item {
+      padding: 7px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+      background: transparent;
+      color: #cbd5e1;
+      text-align: left;
+    }
+    .file-item.active { background: #1d4ed8; color: #fff; }
+    .main { display: flex; flex-direction: column; min-height: 0; }
+    .toolbar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      padding: 8px 12px;
+      background: #111827;
+      border-bottom: 1px solid #1f2937;
+      font-size: 13px;
+    }
+    .toolbar strong { margin-right: auto; }
+    textarea {
+      width: 100%;
+      min-height: 290px;
+      flex: 1;
+      border: 0;
+      resize: vertical;
+      padding: 12px;
+      background: #020617;
+      color: #f8fafc;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .console {
+      min-height: 130px;
+      border-top: 1px solid #1f2937;
+      background: #030712;
+      padding: 10px 12px;
+      overflow: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      white-space: pre-wrap;
+    }
+    .err { color: #f87171; }
+    .ok { color: #34d399; }
+    @media (max-width: 640px) {
+      .workspace { grid-template-columns: 1fr; }
+      .sidebar { border-right: 0; border-bottom: 1px solid #1f2937; }
+      .file-list { flex-direction: row; flex-wrap: wrap; }
+    }
+  </style>
+</head>
+<body>
+  <div id="loaderOverlay" class="loader-overlay" aria-live="polite">
+    <div class="spinner"></div>
+    <div id="loaderTitle" class="loader-title">Memuat Brython...</div>
+    <div id="loaderSub" class="loader-sub">Menyiapkan runtime Python di browser dan mengecek engine.py</div>
+  </div>
+
+  <header>
+    <div class="brand">
+      <span>PlayCode IDE</span>
+      <span id="runtimeBadge" class="badge">LOADING</span>
+    </div>
+    <div class="actions">
+      <button id="finishBtn" class="finish" type="button">Finish</button>
+      <button id="runBtn" type="button">Run</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <span>Files</span>
+        <button id="addFileBtn" type="button" title="Buat file .playcode baru">+</button>
+      </div>
+      <div id="fileList" class="file-list"></div>
+    </aside>
+
+    <section class="main">
+      <div class="toolbar">
+        <strong id="activeName">main.playcode</strong>
+        <button id="renameBtn" class="secondary" type="button">Rename</button>
+      </div>
+      <textarea id="editor" placeholder="Tulis kode PlayCode di sini... (awali dengan: from playcode import engine)"></textarea>
+      <div id="console" class="console">Menunggu Brython siap...</div>
+    </section>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/brython@3.11.1/brython.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/brython@3.11.1/brython_stdlib.js"></script>
+
+  <script type="text/python">
+    from browser import aio, window
+
+    async def init_engine():
+        try:
+            res = await aio.get("./engine.py")
+            code = res.data
+            ns = {}
+            exec(code, ns)
+            engine_cls = ns.get("PlayCodeEngine")
+            if engine_cls is not None:
+                window._brythonEngine = engine_cls()
+                window._onBrythonReady(True, "Brython siap + engine.py termuat.")
+            else:
+                window._onBrythonReady(False, "Brython siap, PlayCodeEngine tidak ditemukan di engine.py.")
+        except Exception as exc:
+            window._onBrythonReady(False, f"Brython siap, fallback ke runner lokal ({exc}).")
+
+    def run_with_brython(source):
+        eng = getattr(window, "_brythonEngine", None)
+        if eng is None:
+            raise RuntimeError("Engine Python Brython belum aktif.")
+        return list(eng.run_source(source))
+
+    window._runPlayCodeBrython = run_with_brython
+    aio.run(init_engine())
+  </script>
+
+  <script>
+    const STORAGE_KEY = "playcode_ide_files_brython_v1";
+    const defaultFiles = { "main.playcode": "" };
+
+    let files = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null") || { ...defaultFiles };
+    let activeFile = Object.keys(files)[0] || "main.playcode";
+    if (!files[activeFile]) files[activeFile] = "";
+
+    let brythonReady = false;
+
+    const overlayEl = document.getElementById("loaderOverlay");
+    const loaderTitleEl = document.getElementById("loaderTitle");
+    const loaderSubEl = document.getElementById("loaderSub");
+    const badgeEl = document.getElementById("runtimeBadge");
+    const fileListEl = document.getElementById("fileList");
+    const activeNameEl = document.getElementById("activeName");
+    const editorEl = document.getElementById("editor");
+    const consoleEl = document.getElementById("console");
+
+    function hideLoader(title, sub) {
+      loaderTitleEl.textContent = title;
+      loaderSubEl.textContent = sub;
+      setTimeout(() => overlayEl.classList.add("done"), 350);
+    }
+
+    window._onBrythonReady = function (engineLoaded, message) {
+      brythonReady = engineLoaded;
+      badgeEl.textContent = engineLoaded ? "BRYTHON READY" : "JS FALLBACK";
+      badgeEl.className = "badge " + (engineLoaded ? "ready" : "fallback");
+      consoleEl.className = "console ok";
+      consoleEl.textContent = message + " Klik Finish untuk menyimpan file.";
+      hideLoader(
+        engineLoaded ? "Brython Berhasil Dimuat!" : "Mode Cadangan Aktif",
+        message
+      );
+    };
+
+    function toPlayCodeName(raw) {
+      const cleaned = (raw || "").trim().replace(/[\\/]/g, "").replace(/\.[^.]+$/, "");
+      return (cleaned || "untitled") + ".playcode";
+    }
+
+    function saveFiles() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(files));
+    }
+
+    function renderFiles() {
+      fileListEl.innerHTML = "";
+      Object.keys(files).forEach((name) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "file-item" + (name === activeFile ? " active" : "");
+        btn.textContent = name;
+        btn.onclick = () => {
+          files[activeFile] = editorEl.value;
+          saveFiles();
+          activeFile = name;
+          renderFiles();
+          syncEditor();
+        };
+        fileListEl.appendChild(btn);
+      });
+    }
+
+    function syncEditor() {
+      activeNameEl.textContent = activeFile;
+      editorEl.value = files[activeFile] ?? "";
+    }
+
+    function runFallbackJS(source) {
+      const lines = source.split(/\r?\n/);
+      const vars = {};
+      const out = [];
+      let imported = false;
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line || line.startsWith("note:")) continue;
+        if (/^(from playcode import engine|import playcode(\.engine)?)$/.test(line)) {
+          imported = true;
+          continue;
+        }
+        if (!imported) throw new Error('Tambahkan "from playcode import engine" di atas.');
+        if (line.startsWith("name:")) {
+          const [k, v] = line.slice(5).split("=");
+          vars[k.trim()] = v.trim().replace(/^"|"$/g, "");
+        } else if (line.startsWith("emit ")) {
+          const expr = line.slice(5).trim();
+          out.push(expr.replace(/^"|"$/g, ""));
+        }
+      }
+      return out;
+    }
+
+    async function saveToStorage() {
+      files[activeFile] = editorEl.value;
+      saveFiles();
+      const content = editorEl.value;
+
+      if (typeof window.showSaveFilePicker === "function") {
+        try {
+          const handle = await window.showSaveFilePicker({
+            suggestedName: activeFile,
+            types: [{ description: "PlayCode File", accept: { "text/plain": [".playcode", ".txt"] } }]
+          });
+          const writable = await handle.createWritable();
+          await writable.write(content);
+          await writable.close();
+          consoleEl.className = "console ok";
+          consoleEl.textContent = `Tersimpan langsung via izin browser: ${activeFile}`;
+          return;
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+        }
+      }
+
+      const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = activeFile;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      consoleEl.className = "console ok";
+      consoleEl.textContent = `File "${activeFile}" dikirim ke Download/penyimpanan lokal.`;
+    }
+
+    document.getElementById("addFileBtn").onclick = () => {
+      const raw = prompt("Nama file baru (otomatis .playcode):");
+      if (!raw) return;
+      const name = toPlayCodeName(raw);
+      if (files[name]) return alert("File sudah ada.");
+      files[activeFile] = editorEl.value;
+      files[name] = "";
+      activeFile = name;
+      saveFiles();
+      renderFiles();
+      syncEditor();
+    };
+
+    document.getElementById("renameBtn").onclick = () => {
+      const raw = prompt("Nama baru untuk " + activeFile + ":", activeFile.replace(/\.playcode$/i, ""));
+      if (!raw) return;
+      const nextName = toPlayCodeName(raw);
+      if (nextName === activeFile) return;
+      const content = editorEl.value;
+      delete files[activeFile];
+      files[nextName] = content;
+      activeFile = nextName;
+      saveFiles();
+      renderFiles();
+      syncEditor();
+    };
+
+    editorEl.addEventListener("input", () => {
+      files[activeFile] = editorEl.value;
+      saveFiles();
+    });
+
+    document.getElementById("finishBtn").onclick = saveToStorage;
+
+    document.getElementById("runBtn").onclick = () => {
+      try {
+        const res = brythonReady && typeof window._runPlayCodeBrython === "function"
+          ? window._runPlayCodeBrython(editorEl.value)
+          : runFallbackJS(editorEl.value);
+        consoleEl.className = "console";
+        consoleEl.textContent = res.join("\n") + `\n\n[${activeFile} selesai — ${res.length} output]`;
+      } catch (err) {
+        consoleEl.className = "console err";
+        consoleEl.textContent = "Error: " + err.message;
+      }
+    };
+
+    window.addEventListener("load", () => {
+      if (typeof window.brython === "function") {
+        window.brython({ debug: 0 });
+      }
+      setTimeout(() => {
+        if (overlayEl && !overlayEl.classList.contains("done")) {
+          window._onBrythonReady(false, "Brython timeout/gagal dimuat; memakai fallback.");
+        }
+      }, 15000);
+    });
+
+    renderFiles();
+    syncEditor();
+  </script>
+</body>
+</html>
