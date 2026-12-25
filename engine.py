@@ -24,7 +24,7 @@ class PlayCodeError(Exception):
         if self.error_kind == "definition":
             out.append("syntax: syntax error definition")
         else:
-            out.append("syntax: syntax not unavailable")
+            out.append("syntax: syntax error")
         return "\n".join(out)
 
 
@@ -74,7 +74,7 @@ class PlayCodeEngine:
                 raise PlayCodeError(
                     "Library is not imported.",
                     line_no=line_no,
-                    fix_hint='Add "from playcode import engine" at the top of the file.',
+                    fix_hint='Add "from playcode import engine" as the first code line.',
                     error_kind="syntax",
                 )
 
@@ -89,7 +89,7 @@ class PlayCodeEngine:
                     raise PlayCodeError(
                         "Invalid assignment format: %s" % line,
                         line_no=line_no,
-                        fix_hint="Use format: name: variable_name = value",
+                        fix_hint='Use "name: hp = 100" for numbers or "name: title = \\"Hero\\"" for text.',
                         error_kind="syntax",
                     )
                 var_name, expr = body.split("=", 1)
@@ -98,7 +98,7 @@ class PlayCodeEngine:
                     raise PlayCodeError(
                         "Invalid variable name: %s" % var_name,
                         line_no=line_no,
-                        fix_hint="Use letters, numbers, or underscores with no spaces (e.g. main_hp).",
+                        fix_hint='Remove spaces and symbols; use "name: player_hp = 100".',
                         error_kind="syntax",
                     )
                 val = self._eval_expr(expr.strip(), line_no)
@@ -144,7 +144,7 @@ class PlayCodeEngine:
             raise PlayCodeError(
                 "Unrecognized command: %s" % line,
                 line_no=line_no,
-                fix_hint="Check the command name (note:, name:, set:, emit, when, else).",
+                fix_hint='Start the line with "note:", "name:", "set:", "emit ", or "when ... {".',
                 error_kind="syntax",
             )
 
@@ -153,6 +153,18 @@ class PlayCodeEngine:
             return "num"
         return "text"
 
+    def _lock_fix_hint(self, var_name, locked_type):
+        if locked_type == "num":
+            return (
+                'Remove "set: %s to type=..." and use "set: next_%s match to= %s + 10" '
+                'for math or "name: %s = 150" to set a new number.'
+                % (var_name, var_name, var_name, var_name)
+            )
+        return (
+            'Remove "set: %s to type=..." and update it with "name: %s = \\"New text\\"".'
+            % (var_name, var_name)
+        )
+
     def _handle_set(self, body, line_no):
         typed_val_match = re.match(
             r'^([A-Za-z_][A-Za-z0-9_]*)\s+to\s+type=\s*(num|text)\("([^"]*)"\)$',
@@ -160,19 +172,19 @@ class PlayCodeEngine:
         )
         if typed_val_match:
             var_name = typed_val_match.group(1)
-            target_type = typed_val_match.group(2)
             if var_name not in self.vars:
                 raise PlayCodeError(
                     "Variable is not defined: %s" % var_name,
                     line_no=line_no,
-                    fix_hint="Declare it first with: name: %s = ..." % var_name,
+                    fix_hint='Define it first with "name: %s = 100" or "name: %s = \\"text\\"".'
+                    % (var_name, var_name),
                     error_kind="definition",
                 )
             locked = self.locked_types.get(var_name, self._detect_type(self.vars[var_name]))
             raise PlayCodeError(
                 "Variable '%s' is already locked to type %s." % (var_name, locked),
                 line_no=line_no,
-                fix_hint="Reassign directly with: name: %s = ..." % var_name,
+                fix_hint=self._lock_fix_hint(var_name, locked),
                 error_kind="definition",
             )
 
@@ -186,7 +198,8 @@ class PlayCodeEngine:
                 raise PlayCodeError(
                     "Variable is not defined: %s" % var_name,
                     line_no=line_no,
-                    fix_hint="Declare it first with: name: %s = ..." % var_name,
+                    fix_hint='Define it first with "name: %s = 100" or "name: %s = \\"text\\"".'
+                    % (var_name, var_name),
                     error_kind="definition",
                 )
             locked = self.locked_types.get(var_name, self._detect_type(self.vars[var_name]))
@@ -201,7 +214,7 @@ class PlayCodeEngine:
             raise PlayCodeError(
                 msg,
                 line_no=line_no,
-                fix_hint="Reassign directly with: name: %s = ..." % var_name,
+                fix_hint=self._lock_fix_hint(var_name, locked),
                 error_kind="definition",
             )
 
@@ -219,7 +232,8 @@ class PlayCodeEngine:
                 raise PlayCodeError(
                     "Source variable is not defined: %s" % src_var,
                     line_no=line_no,
-                    fix_hint="Assign '%s' before using it in set:." % src_var,
+                    fix_hint='Define "%s" first with "name: %s = 10" before using "set:".'
+                    % (src_var, src_var),
                     error_kind="definition",
                 )
             lhs = self._to_number(self.vars[src_var], line_no)
@@ -235,7 +249,7 @@ class PlayCodeEngine:
                     raise PlayCodeError(
                         "Division by zero.",
                         line_no=line_no,
-                        fix_hint="Change the divisor so it is not 0.",
+                        fix_hint='Replace the divisor with a non-zero number, e.g. "set: out match to= hp / 2".',
                         error_kind="definition",
                     )
                 result = lhs / rhs
@@ -243,7 +257,7 @@ class PlayCodeEngine:
                 raise PlayCodeError(
                     "Unsupported operator: %s" % op,
                     line_no=line_no,
-                    fix_hint="Use +, -, *, or /.",
+                    fix_hint='Use +, -, *, or /, e.g. "set: total match to= hp * 2".',
                     error_kind="syntax",
                 )
 
@@ -256,7 +270,7 @@ class PlayCodeEngine:
         raise PlayCodeError(
             "Invalid set: format -> set: %s" % body,
             line_no=line_no,
-            fix_hint="Use 'set: out match to= a + b' or reassign with 'name: var = ...'.",
+            fix_hint='Use "set: total match to= hp + 25" (operators: +, -, *, /).',
             error_kind="syntax",
         )
 
@@ -313,7 +327,8 @@ class PlayCodeEngine:
                 raise PlayCodeError(
                     "Variable is not defined: %s" % var_name,
                     line_no=line_no,
-                    fix_hint="Declare '%s' before using it in a when condition." % var_name,
+                    fix_hint='Define "%s" before "when", e.g. "name: %s = 10".'
+                    % (var_name, var_name),
                     error_kind="definition",
                 )
             lhs = self.vars[var_name]
@@ -353,7 +368,7 @@ class PlayCodeEngine:
             raise PlayCodeError(
                 "Value cannot be converted to num: %r" % (val,),
                 line_no=line_no,
-                fix_hint="Make sure the value contains a valid number.",
+                fix_hint='Use digits without quotes in "name:" or "set: match to=", e.g. 100.',
                 error_kind="definition",
             ) from exc
 
