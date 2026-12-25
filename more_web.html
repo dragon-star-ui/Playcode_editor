@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PlayCode IDE — More Web</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0b1120;
+      color: #e2e8f0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .version-banner {
+      text-align: center;
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      background: #0f172a;
+      color: #38bdf8;
+      border-bottom: 1px solid #1e293b;
+    }
+    .top-nav {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      background: #0b1120;
+      border-bottom: 1px solid #1f2937;
+    }
+    .nav-link {
+      text-decoration: none;
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #cbd5e1;
+      background: #111827;
+      border: 1px solid #1f2937;
+    }
+    .nav-link.active {
+      background: #1d4ed8;
+      color: #fff;
+      border-color: #2563eb;
+    }
+    main {
+      max-width: 860px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 20px 16px 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    h1 { margin: 0; font-size: 22px; color: #f8fafc; }
+    p { margin: 0; color: #94a3b8; line-height: 1.5; }
+    .site-card {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      background: #111827;
+      border: 1px solid #1f2937;
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .site-title { font-weight: 700; font-size: 15px; color: #f8fafc; }
+    .site-url { font-size: 12px; color: #94a3b8; word-break: break-all; margin-top: 3px; }
+    button {
+      border: 0;
+      border-radius: 6px;
+      padding: 8px 14px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 13px;
+      background: #2563eb;
+      color: #fff;
+      touch-action: manipulation;
+    }
+    button.cancel { background: #334155; }
+    button.agree { background: #059669; }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: rgba(2, 6, 23, 0.78);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 100%;
+      max-width: 400px;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .modal-title { font-size: 16px; font-weight: 700; color: #f8fafc; }
+    .modal-body { font-size: 14px; color: #cbd5e1; line-height: 1.5; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  </style>
+</head>
+<body>
+  <div class="version-banner">web version beta 2</div>
+
+  <nav class="top-nav" aria-label="Primary">
+    <a class="nav-link" href="./index.html">Editor</a>
+    <a class="nav-link" href="./info_syntax.html">Syntax</a>
+    <a class="nav-link active" href="./more_web.html">More Web</a>
+  </nav>
+
+  <main>
+    <div>
+      <h1>More Web</h1>
+      <p>Other websites created by Playses Studio.</p>
+    </div>
+
+    <div class="site-card">
+      <div>
+        <div class="site-title">Playses AI</div>
+        <div class="site-url">https://dragon-star-ui.github.io/Playses-AI-/</div>
+      </div>
+      <button id="openPlaysesAiBtn" type="button">Open</button>
+    </div>
+  </main>
+
+  <div id="confirmModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal">
+      <div id="modalTitle" class="modal-title">Warning</div>
+      <div class="modal-body">
+        Attention, this will redirect you to our other website. Do you agree?
+      </div>
+      <div class="modal-actions">
+        <button id="cancelBtn" class="cancel" type="button">Cancel</button>
+        <button id="agreeBtn" class="agree" type="button">Agree</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const TARGET_URL = "https://dragon-star-ui.github.io/Playses-AI-/";
+    const modalEl = document.getElementById("confirmModal");
+    const openBtn = document.getElementById("openPlaysesAiBtn");
+    const cancelBtn = document.getElementById("cancelBtn");
+    const agreeBtn = document.getElementById("agreeBtn");
+
+    function closeModal() {
+      modalEl.classList.remove("open");
+    }
+
+    openBtn.addEventListener("click", () => {
+      modalEl.classList.add("open");
+    });
+
+    cancelBtn.addEventListener("click", closeModal);
+
+    modalEl.addEventListener("click", (e) => {
+      if (e.target === modalEl) closeModal();
+    });
+
+    agreeBtn.addEventListener("click", () => {
+      window.location.href = TARGET_URL;
+    });
+  </script>
+</body>
+</html>
