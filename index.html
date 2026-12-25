@@ -91,6 +91,7 @@
       background: #2563eb;
       color: #fff;
       font-size: 13px;
+      touch-action: manipulation;
     }
     button.finish { background: #059669; }
     button.secondary { background: #334155; }
@@ -428,18 +429,22 @@
 
     document.getElementById("finishBtn").onclick = saveToStorage;
 
-    document.getElementById("runBtn").onclick = () => {
+    document.getElementById("runBtn").addEventListener("click", () => {
+      consoleEl.className = "console";
+      consoleEl.textContent = `Menjalankan ${activeFile}...`;
       try {
-        const res = brythonReady && typeof window._runPlayCodeBrython === "function"
+        const rawRes = brythonReady && typeof window._runPlayCodeBrython === "function"
           ? window._runPlayCodeBrython(editorEl.value)
           : runFallbackJS(editorEl.value);
+        const res = Array.from(rawRes || []);
         consoleEl.className = "console";
         consoleEl.textContent = res.join("\n") + `\n\n[${activeFile} selesai — ${res.length} output]`;
       } catch (err) {
+        const msg = err && err.message ? err.message : String(err);
         consoleEl.className = "console err";
-        console.textContent = "Error: " + err.message;
+        consoleEl.textContent = "Error: " + msg;
       }
-    };
+    });
 
     window.addEventListener("load", () => {
       if (typeof window.brython === "function") {
