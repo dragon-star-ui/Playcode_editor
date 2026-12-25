@@ -219,6 +219,7 @@
   <script src="https://cdn.jsdelivr.net/npm/brython@3.11.1/brython_stdlib.js"></script>
 
   <script type="text/python">
+    import traceback
     from browser import window
 
     def _mount_engine_source(code):
@@ -226,7 +227,10 @@
             "__name__": "playcode_engine_module",
             "__package__": "",
         }
-        exec(code, ns)
+        try:
+            exec(code, ns)
+        except Exception as e:
+            raise RuntimeError(traceback.format_exc()) from e
         engine_cls = ns.get("PlayCodeEngine")
         if engine_cls is None:
             raise RuntimeError("PlayCodeEngine tidak ditemukan di engine.py.")
@@ -236,7 +240,10 @@
         eng = getattr(window, "_brythonEngine", None)
         if eng is None:
             raise RuntimeError("Engine Python Brython belum aktif.")
-        return list(eng.run_source(source))
+        try:
+            return list(eng.run_source(source))
+        except Exception as e:
+            raise RuntimeError(traceback.format_exc()) from e
 
     window._mountEngineSource = _mount_engine_source
     window._runPlayCodeBrython = run_with_brython
@@ -262,15 +269,31 @@
     const editorEl = document.getElementById("editor");
     const consoleEl = document.getElementById("console");
 
+    function formatErr(err) {
+      if (!err) return "Error tidak diketahui";
+      const parts = [];
+      if (err.name) parts.push("name=" + err.name);
+      if (err.message) parts.push("message=" + err.message);
+      if (err.info) parts.push("info=" + err.info);
+      if (err.args) {
+        try {
+          parts.push("args=" + JSON.stringify(err.args));
+        } catch (_) {
+          parts.push("args=" + String(err.args));
+        }
+      }
+      if (err.stack) parts.push("stack=" + err.stack);
+      return parts.length ? parts.join("\n") : String(err);
+    }
+
     window.addEventListener("error", (e) => {
       consoleEl.className = "console err";
-      consoleEl.textContent = "JS Error: " + (e.message || e.type);
+      consoleEl.textContent = "JS Error:\n" + (e.message || e.type);
     });
 
     window.addEventListener("unhandledrejection", (e) => {
-      const reason = e.reason && e.reason.message ? e.reason.message : e.reason;
       consoleEl.className = "console err";
-      consoleEl.textContent = "Promise Error: " + reason;
+      consoleEl.textContent = "Promise Error:\n" + formatErr(e.reason);
     });
 
     function hideLoader(title, sub) {
@@ -310,8 +333,7 @@
           window._onBrythonReady(true, "Brython siap + engine.py termuat.");
         })
         .catch((err) => {
-          const detail = err && err.message ? err.message : String(err);
-          window._onBrythonReady(false, "Brython siap, fallback ke runner lokal (" + detail + ").");
+          window._onBrythonReady(false, "Brython siap, fallback ke runner lokal (" + formatErr(err) + ").");
         });
     }
 
@@ -451,9 +473,8 @@
         consoleEl.className = "console";
         consoleEl.textContent = res.join("\n") + `\n\n[${activeFile} selesai — ${res.length} output]`;
       } catch (err) {
-        const msg = err && err.message ? err.message : String(err);
         consoleEl.className = "console err";
-        consoleEl.textContent = "Error: " + msg;
+        consoleEl.textContent = "Error:\n" + formatErr(err);
       }
     });
 
