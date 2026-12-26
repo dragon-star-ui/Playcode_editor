@@ -51,6 +51,7 @@ class PlayCodeEngine:
         self.outputs = []
         self.engine_imported = False
         self._source_lines = []
+        self._block_spans = []
 
     def run_source(self, source):
         self.vars = {}
@@ -58,19 +59,100 @@ class PlayCodeEngine:
         self.outputs = []
         self.engine_imported = False
 
-        lines = str(source or "").splitlines()
+        text = str(source or "")
+        lines = text.splitlines()
         self._source_lines = lines
-        self._execute_block(lines, 0, len(lines), line_offset=1)
+        self._block_spans = self._collect_block_spans(lines)
+
+        try:
+            self._execute_block(lines, 0, len(lines), line_offset=1)
+        except PlayCodeError as exc:
+            err_line = exc.line_no
+            matched_span = self._find_block_span(err_line)
+            report = self.analyze_source(text, error_line=err_line, block_span=matched_span)
+            merged_hint = self._merge_fix_hint(exc, report)
+            raise PlayCodeError(
+                exc.message,
+                line_no=matched_span["label"] if (matched_span and "-" in str(err_line or "")) else err_line,
+                fix_hint=merged_hint,
+                error_kind=exc.error_kind,
+            ) from exc
+
         return list(self.outputs)
 
-    def analyze_source(self, source, error_line=None):
-        """Audit seluruh baris kode untuk konteks error, struktur blok, dan typo berulang."""
+    def _collect_block_spans(self, lines):
+        spans = []
+        stack = []
+        for idx, raw in enumerate(lines, start=1):
+            line = raw.strip()
+            if re.match(r"^when\s+.+\s*\{$", line):
+                stack.append({"kind": "when", "start": idx, "else_start": None, "depth": 1})
+                continue
+
+            if stack:
+                top = stack[-1]
+                if re.match(r"^\}\s*else\s*\{$", line) and top["depth"] == 1:
+                    top["else_start"] = idx
+                    continue
+                if re.match(r"^else\s*\{$", line) and top["depth"] == 1:
+                    top["else_start"] = idx
+                    continue
+
+                top["depth"] += line.count("{") - line.count("}")
+                if top["depth"] <= 0:
+                    opened = stack.pop()
+                    spans.append({
+                        "start": opened["start"],
+                        "else_start": opened["else_start"],
+                        "end": idx,
+                        "label": "%d-%d" % (opened["start"], idx),
+                    })
+        return spans
+
+    def _find_block_span(self, line_label):
+        if not line_label:
+            return None
+        try:
+            target = int(str(line_label).split("-")[0])
+        except ValueError:
+            return None
+        candidates = [s for s in self._block_spans if s["start"] <= target <= s["end"]]
+        if not candidates:
+            return None
+        return min(candidates, key=lambda s: s["end"] - s["start"])
+
+    def _merge_fix_hint(self, exc, report):
+        msg_low = (exc.message or "").lower()
+        if "already " in msg_low or "type is locked" in msg_low:
+            return exc.fix_hint
+
+        findings = report.get("findings") or []
+        if not findings:
+            return exc.fix_hint
+
+        target = None
+        try:
+            target = int(str(exc.line_no).split("-")[0])
+        except (ValueError, TypeError):
+            target = None
+
+        same_line = [f for f in findings if target is not None and f["line"] == target]
+        chosen = same_line[0] if same_line else findings[0]
+        if chosen["fix"] and chosen["fix"] not in exc.fix_hint:
+            return "%s (Line %d: %s)" % (chosen["fix"], chosen["line"], chosen["message"])
+        return exc.fix_hint
+
+    def analyze_source(self, source, error_line=None, block_span=None):
+        """Audit blok terkait dan seluruh file untuk konteks error, struktur, dan definisi."""
         lines = str(source or "").splitlines()
+        spans = self._collect_block_spans(lines)
+        active_span = block_span or self._find_block_span(error_line)
+
         findings = []
         defined_vars = set()
         imported = False
         brace_depth = 0
-        open_when_stack = []
+        has_open_when = False
 
         for idx, raw in enumerate(lines, start=1):
             line = raw.strip()
@@ -125,14 +207,14 @@ class PlayCodeEngine:
                     })
 
             if re.match(r"^when\s+.+\s*\{$", line):
-                open_when_stack.append(idx)
+                has_open_when = True
 
-            if re.match(r"^else\s*\{$", line) and brace_depth == 0 and not open_when_stack:
+            if re.match(r"^else\s*\{$", line) and brace_depth == 0 and not has_open_when:
                 findings.append({
                     "line": idx,
                     "kind": "syntax",
-                    "message": 'Orphan "else {" without a matching "when ... {" block.',
-                    "fix": 'Place "else {" immediately after a closing "}" of a "when" block.',
+                    "message": 'Standalone "else {" has no matching "when ... {" block.',
+                    "fix": 'Put a "when <condition> {" block before "else {", or remove the stray "else {".',
                 })
 
             brace_depth += line.count("{") - line.count("}")
@@ -141,20 +223,27 @@ class PlayCodeEngine:
                     "line": idx,
                     "kind": "syntax",
                     "message": 'Extra closing "}" without an opening "{".',
-                    "fix": 'Remove the extra "}" or add its matching "when ... {".',
+                    "fix": 'Remove the extra "}" or check the matching "when" / "else" block.',
                 })
                 brace_depth = 0
             elif brace_depth == 0:
-                open_when_stack.clear()
+                has_open_when = False
 
         if brace_depth > 0:
-            last_open = open_when_stack[-1] if open_when_stack else len(lines)
+            last_span = spans[-1] if spans else None
+            target_line = last_span["start"] if last_span else len(lines)
             findings.append({
-                "line": last_open,
+                "line": target_line,
                 "kind": "syntax",
                 "message": "Unclosed block: missing %d closing '}'." % brace_depth,
-                "fix": 'Add "}" to close the open "when" or "else" block.',
+                "fix": 'Close the open "when" or "else" block with "}".',
             })
+
+        block_context = None
+        if active_span:
+            s = max(1, active_span["start"])
+            e = min(len(lines), active_span["end"])
+            block_context = [{"line": n, "code": lines[n - 1]} for n in range(s, e + 1)]
 
         error_context = None
         if error_line is not None:
@@ -165,19 +254,25 @@ class PlayCodeEngine:
             if target and 1 <= target <= len(lines):
                 start = max(1, target - 1)
                 end = min(len(lines), target + 1)
-                error_context = [
-                    {"line": n, "code": lines[n - 1]}
-                    for n in range(start, end + 1)
-                ]
+                error_context = [{"line": n, "code": lines[n - 1]} for n in range(start, end + 1)]
+
+        block_findings = []
+        if active_span:
+            block_findings = [
+                f for f in findings
+                if active_span["start"] <= f["line"] <= active_span["end"]
+            ]
 
         return {
             "imported": imported,
             "defined_vars": sorted(defined_vars),
+            "block_span": active_span,
+            "block_context": block_context,
+            "block_findings": block_findings,
             "error_line": error_line,
             "error_context": error_context,
             "findings": findings,
         }
-
     def _line_label(self, start_line, end_line):
         if end_line is not None and end_line > start_line:
             return "%d-%d" % (start_line, end_line)
@@ -207,18 +302,11 @@ class PlayCodeEngine:
                 current_type,
                 requested_type,
             )
-            if current_type == "text":
-                hint = (
-                    'Variable "%s" is already text. If you really want to change its type, '
-                    'switch to %s (e.g. a number) instead of %s.'
-                    % (var_name, suggested_other, requested_type)
-                )
-            else:
-                hint = (
-                    'Variable "%s" is already num. If you really want to change its type, '
-                    'switch to %s (e.g. wrap text in quotes) instead of %s.'
-                    % (var_name, suggested_other, requested_type)
-                )
+            hint = (
+                'Variable "%s" is already %s. If you really want to change its type, '
+                'switch to %s instead of %s.'
+                % (var_name, current_type, suggested_other, requested_type)
+            )
             return PlayCodeError(msg, line_no=line_no, fix_hint=hint, error_kind="definition")
 
         return PlayCodeError(
@@ -234,25 +322,17 @@ class PlayCodeEngine:
         text = str(raw_line or "").strip()
         msg_low = str(message or "").lower()
 
-        if "already " in msg_low and "changing it to" in msg_low:
+        if "already " in msg_low or "type is locked" in msg_low:
             return default_hint
-        if "type is locked" in msg_low:
-            return default_hint
-
+        if re.match(r"^else\s*\{$", text):
+            return 'Put a "when <condition> {" block before "else {", or remove the stray "else {".'
         if re.match(r"^emit\s*:", text):
             fixed = re.sub(r"^emit\s*:\s*", "", text)
             if not (fixed.startswith('"') and fixed.endswith('"')):
                 fixed = '"%s"' % fixed.strip('"')
             return 'Remove ":" after emit, use "emit %s".' % fixed
-
-        if re.match(r"^emit\s+", text):
-            payload = text[5:].strip()
-            if payload and not (payload.startswith('"') and payload.endswith('"')) and payload not in self.vars:
-                return 'Wrap text in quotes, e.g. "emit \\"%s\\"".' % payload
-
         if "to tpe=" in text or "tpe=" in msg_low:
             return 'Fix typo "tpe=" to "type=" (or use "set: out match to= a + b").'
-
         return default_hint
 
     def _wrap_error(self, exc, line_label, raw_line=""):
@@ -284,6 +364,14 @@ class PlayCodeEngine:
                     "Library is not imported.",
                     line_no=effective_label,
                     fix_hint='Add "from playcode import engine" as the first code line.',
+                    error_kind="syntax",
+                )
+
+            if re.match(r"^else\s*\{$", line):
+                raise PlayCodeError(
+                    'Standalone "else {" without a matching "when ... {" block.',
+                    line_no=effective_label,
+                    fix_hint='Put a "when <condition> {" block before "else {", or remove the stray "else {".',
                     error_kind="syntax",
                 )
 
@@ -390,6 +478,7 @@ class PlayCodeEngine:
                 fix_hint=hint,
                 error_kind="syntax",
             )
+
     def _detect_type(self, value):
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return "num"
