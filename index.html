@@ -243,6 +243,7 @@
       background: #020617;
       border: 1px solid #1e293b;
       border-radius: 6px;
+      cursor: pointer;
     }
 
     .folder-panel {
@@ -496,6 +497,27 @@
             }
         return out
 
+    def run_button_click(btn_name):
+        eng = getattr(window, "_brythonEngine", None)
+        mgr = getattr(window, "_buttonManager", None)
+        if eng is None or mgr is None:
+            return []
+        buttons = getattr(mgr, "buttons", None)
+        rec = buttons.get(str(btn_name)) if isinstance(buttons, dict) else None
+        if not rec or not rec.get("enabled", True):
+            return []
+        handlers = rec.get("handlers") or {}
+        lines = handlers.get("on_click") or []
+        if not lines:
+            return []
+        prev_out = list(eng.outputs)
+        eng.outputs = []
+        try:
+            eng._execute_block(lines, 0, len(lines), line_offset=1)
+            return list(eng.outputs)
+        finally:
+            eng.outputs = prev_out
+
     def _mount_engine_source(code, asset_code="", button_code=""):
         try:
             engine_cls = _exec_module(code, "playcode_engine_module", "PlayCodeEngine")
@@ -730,6 +752,7 @@
 
     window._mountEngineSource = _mount_engine_source
     window._runPlayCodeBrython = run_with_brython
+    window._runButtonClick = run_button_click
   </script>
   <script>
     const BUILD_TAG = "beta2-r4";
@@ -765,6 +788,7 @@
 
     window.PC_FOLDER_NAME = "";
     window.PC_FOLDER_FILES = {};
+    window._previewHitboxes = [];
 
     let engineReady = false;
     let engineRetryCount = 0;
@@ -838,6 +862,7 @@
       const w = previewCanvasEl.width;
       const h = previewCanvasEl.height;
       ctx.clearRect(0, 0, w, h);
+      window._previewHitboxes = [];
 
       const reg = regObj || {};
       const aliases = aliasObj || {};
@@ -857,20 +882,12 @@
         const skinRef = String(btn.skin || btn.asset_alias || "");
         const imgUrl = resolveAssetDataUrl(skinRef, reg, aliases);
 
+        window._previewHitboxes.push({ name, x, cy, bw, bh });
+
         ctx.save();
         ctx.beginPath();
         ctx.rect(x, cy, bw, bh);
         ctx.clip();
-        ctx.fillStyle = "#1e293b";
-        ctx.fillRect(x, cy, bw, bh);
-
-        const drawFrame = () => {
-          ctx.strokeStyle = "#60a5fa";
-          ctx.strokeRect(x, cy, bw, bh);
-          ctx.fillStyle = "#ffffff";
-          ctx.font = "11px sans-serif";
-          ctx.fillText(String(btn.label || name), x + 6, cy + 14);
-        };
 
         if (imgUrl) {
           const img = new Image();
@@ -896,17 +913,34 @@
             }
             ctx.drawImage(img, dx, dy, dw, dh);
             ctx.restore();
-            drawFrame();
           };
           img.src = imgUrl;
         } else {
           ctx.fillStyle = "#2563eb";
           ctx.fillRect(x, cy, bw, bh);
-          drawFrame();
         }
         ctx.restore();
       }
     };
+
+    previewCanvasEl.addEventListener("click", (e) => {
+      const rect = previewCanvasEl.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const px = (e.clientX - rect.left) * (previewCanvasEl.width / rect.width);
+      const py = (e.clientY - rect.top) * (previewCanvasEl.height / rect.height);
+      const hits = window._previewHitboxes || [];
+      for (let i = hits.length - 1; i >= 0; i--) {
+        const b = hits[i];
+        if (px >= b.x && px <= b.x + b.bw && py >= b.cy && py <= b.cy + b.bh) {
+          if (typeof window._runButtonClick === "function") {
+            const out = Array.from(window._runButtonClick(b.name) || []);
+            consoleEl.className = "console ok";
+            consoleEl.textContent = out.length ? out.join("\n") : `[${b.name} diklik]`;
+          }
+          break;
+        }
+      }
+    });
 
     function updateLineNumbers() {
       const count = Math.max(1, editorEl.value.split("\n").length);
