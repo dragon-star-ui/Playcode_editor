@@ -110,12 +110,12 @@
     button {
       border: 0;
       border-radius: 6px;
-      padding: 7px 12px;
+      padding: 7px 10px;
       font-weight: 600;
       cursor: pointer;
       background: #2563eb;
       color: #fff;
-      font-size: 13px;
+      font-size: 12px;
       touch-action: manipulation;
     }
     button.finish { background: #059669; }
@@ -123,7 +123,7 @@
     .workspace {
       flex: 1;
       display: grid;
-      grid-template-columns: 190px 1fr;
+      grid-template-columns: 220px 1fr;
       min-height: 0;
     }
     .sidebar {
@@ -136,11 +136,13 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 4px;
       padding: 8px 10px;
       border-bottom: 1px solid #1f2937;
       font-size: 13px;
       font-weight: 700;
     }
+    .sidebar-btns { display: flex; gap: 4px; flex-wrap: wrap; }
     .file-list {
       display: flex;
       flex-direction: column;
@@ -152,10 +154,11 @@
       padding: 7px 10px;
       border-radius: 6px;
       cursor: pointer;
-      font-size: 13px;
+      font-size: 12px;
       background: transparent;
       color: #cbd5e1;
       text-align: left;
+      word-break: break-all;
     }
     .file-item.active { background: #1d4ed8; color: #fff; }
     .main { display: flex; flex-direction: column; min-height: 0; }
@@ -286,8 +289,13 @@
     <aside class="sidebar">
       <div class="sidebar-top">
         <span>Files</span>
-        <button id="addFileBtn" type="button" title="Buat file .playcode baru">+</button>
+        <div class="sidebar-btns">
+          <button id="addFolderBtn" class="secondary" type="button" title="Buat folder">+ Folder</button>
+          <button id="addAssetBtn" class="secondary" type="button" title="Masukkan aset">+ Asset</button>
+          <button id="addFileBtn" type="button" title="Buat file .playcode baru">+</button>
+        </div>
       </div>
+      <input id="assetInput" type="file" multiple style="display:none;" />
       <div id="fileList" class="file-list"></div>
     </aside>
 
@@ -301,7 +309,7 @@
         <textarea id="editor" placeholder="Tulis kode PlayCode di sini... (awali dengan: from playcode import engine)"></textarea>
       </div>
       <div class="preview-bar">
-        <div class="preview-label">Preview (Sketchware Y-Up)</div>
+        <div class="preview-label">Preview</div>
         <canvas id="previewCanvas" width="420" height="180"></canvas>
       </div>
       <div id="console" class="console">Loading asset...</div>
@@ -566,6 +574,7 @@
     const lineNumbersEl = document.getElementById("lineNumbers");
     const editorEl = document.getElementById("editor");
     const consoleEl = document.getElementById("console");
+    const assetInputEl = document.getElementById("assetInput");
 
     function updateLineNumbers() {
       const count = Math.max(1, editorEl.value.split("\n").length);
@@ -632,6 +641,7 @@
       out.push(footer || "syntax: syntax error");
       return out.join("\n");
     }
+
     window.addEventListener("error", (e) => {
       consoleEl.className = "console err";
       consoleEl.textContent = "Error:\n" + (e.message || e.type) + "\nsyntax: syntax error";
@@ -728,8 +738,13 @@
     });
 
     function toPlayCodeName(raw) {
-      const cleaned = (raw || "").trim().replace(/[\\/]/g, "").replace(/\.[^.]+$/, "");
-      return (cleaned || "untitled") + ".playcode";
+      const cleaned = (raw || "").trim().replace(/^\/+|\/+$/g, "");
+      if (!cleaned) return "untitled.playcode";
+      if (cleaned.includes("/") && /\.(py|playcode|txt|json)$/i.test(cleaned)) {
+        return cleaned;
+      }
+      const noExt = cleaned.replace(/\.[^.]+$/, "");
+      return (noExt || "untitled") + ".playcode";
     }
 
     function saveFiles() {
@@ -738,7 +753,7 @@
 
     function renderFiles() {
       fileListEl.innerHTML = "";
-      Object.keys(files).forEach((name) => {
+      Object.keys(files).sort().forEach((name) => {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "file-item" + (name === activeFile ? " active" : "");
@@ -792,12 +807,13 @@
       files[activeFile] = editorEl.value;
       saveFiles();
       const content = editorEl.value;
+      const safeName = activeFile.replace(/\//g, "_");
 
       if (typeof window.showSaveFilePicker === "function") {
         try {
           const handle = await window.showSaveFilePicker({
-            suggestedName: activeFile,
-            types: [{ description: "PlayCode File", accept: { "text/plain": [".playcode", ".txt"] } }]
+            suggestedName: safeName,
+            types: [{ description: "PlayCode File", accept: { "text/plain": [".playcode", ".py", ".txt"] } }]
           });
           const writable = await handle.createWritable();
           await writable.write(content);
@@ -814,7 +830,7 @@
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = activeFile;
+      a.download = safeName;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -823,8 +839,52 @@
       consoleEl.textContent = `File "${activeFile}" dikirim ke Download/penyimpanan lokal.`;
     }
 
+    document.getElementById("addFolderBtn").onclick = () => {
+      const raw = prompt("Nama folder (contoh: main atau main/assets):");
+      if (!raw) return;
+      const folder = raw.trim().replace(/^\/+|\/+$/g, "");
+      if (!folder) return;
+      const keep = folder + "/.keep";
+      if (!files[keep]) {
+        files[keep] = "";
+        saveFiles();
+        renderFiles();
+      }
+    };
+
+    document.getElementById("addAssetBtn").onclick = () => {
+      assetInputEl.value = "";
+      assetInputEl.click();
+    };
+
+    assetInputEl.addEventListener("change", async () => {
+      const picked = Array.from(assetInputEl.files || []);
+      if (!picked.length) return;
+      const folder = (prompt("Simpan ke folder mana? (kosongkan untuk ROOT, mis. main):", "main") || "")
+        .trim()
+        .replace(/^\/+|\/+$/g, "");
+
+      for (const file of picked) {
+        const targetPath = folder ? `${folder}/${file.name}` : file.name;
+        if (file.type.startsWith("image/")) {
+          const dataUrl = await new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ""));
+            reader.readAsDataURL(file);
+          });
+          files[targetPath] = dataUrl;
+        } else {
+          files[targetPath] = await file.text();
+        }
+      }
+      activeFile = folder ? `${folder}/${picked[0].name}` : picked[0].name;
+      saveFiles();
+      renderFiles();
+      syncEditor();
+    });
+
     document.getElementById("addFileBtn").onclick = () => {
-      const raw = prompt("Nama file baru (otomatis .playcode):");
+      const raw = prompt("Nama file baru (contoh: main/main.py atau level1):");
       if (!raw) return;
       const name = toPlayCodeName(raw);
       if (files[name]) return alert("File sudah ada.");
