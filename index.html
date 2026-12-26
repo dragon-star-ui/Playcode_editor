@@ -123,7 +123,7 @@
     .workspace {
       flex: 1;
       display: grid;
-      grid-template-columns: 220px 1fr;
+      grid-template-columns: 200px 1fr;
       min-height: 0;
     }
     .sidebar {
@@ -142,7 +142,6 @@
       font-size: 13px;
       font-weight: 700;
     }
-    .sidebar-btns { display: flex; gap: 4px; flex-wrap: wrap; }
     .file-list {
       display: flex;
       flex-direction: column;
@@ -236,6 +235,62 @@
       border-radius: 6px;
     }
 
+    .folder-panel {
+      border-top: 1px solid #1f2937;
+      background: #0f172a;
+      padding: 10px 12px;
+    }
+    .folder-head {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+    .folder-meta {
+      font-size: 12px;
+      color: #94a3b8;
+    }
+    .folder-items {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .folder-chip {
+      background: #111827;
+      border: 1px solid #1f2937;
+      color: #e2e8f0;
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+
+    .save-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      background: rgba(2, 6, 23, 0.8);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .save-modal.open { display: flex; }
+    .save-card {
+      width: 100%;
+      max-width: 340px;
+      background: #111827;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .save-card h3 { margin: 0; font-size: 15px; }
+    .save-card p { margin: 0; font-size: 12px; color: #94a3b8; }
+
     .console {
       min-height: 130px;
       border-top: 1px solid #1f2937;
@@ -257,7 +312,6 @@
 </head>
 <body>
   <div class="version-banner">web version beta 2 · beta2-r4</div>
-
   <nav class="top-nav" aria-label="Primary">
     <a class="nav-link active" href="./index.html">Editor</a>
     <a class="nav-link" href="./info_syntax.html">Syntax</a>
@@ -289,13 +343,8 @@
     <aside class="sidebar">
       <div class="sidebar-top">
         <span>Files</span>
-        <div class="sidebar-btns">
-          <button id="addFolderBtn" class="secondary" type="button" title="Buat folder">+ Folder</button>
-          <button id="addAssetBtn" class="secondary" type="button" title="Masukkan aset">+ Asset</button>
-          <button id="addFileBtn" type="button" title="Buat file .playcode baru">+</button>
-        </div>
+        <button id="addFileBtn" type="button" title="Buat file .playcode baru">+</button>
       </div>
-      <input id="assetInput" type="file" multiple style="display:none;" />
       <div id="fileList" class="file-list"></div>
     </aside>
 
@@ -312,9 +361,43 @@
         <div class="preview-label">Preview</div>
         <canvas id="previewCanvas" width="420" height="180"></canvas>
       </div>
+      <section class="folder-panel" aria-label="Folder Workspace">
+        <div class="folder-head">
+          <div>
+            <strong style="font-size:13px;">Folder Workspace</strong>
+            <div id="folderPathLabel" class="folder-meta">Belum ada folder dipilih</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button id="pickerFolderBtn" class="secondary" type="button">+ Folder</button>
+            <button id="uploadFolderFilesBtn" class="secondary" type="button">Upload</button>
+            <button id="saveFolderBtn" class="finish" type="button">Save</button>
+          </div>
+        </div>
+        <input
+          id="folderFileInput"
+          type="file"
+          multiple
+          accept=".playcode,.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+          style="display:none;"
+        />
+        <div id="folderItems" class="folder-items">
+          <span class="folder-meta">Folder kosong.</span>
+        </div>
+      </section>
       <div id="console" class="console">Loading asset...</div>
     </section>
   </div>
+
+  <div id="saveModal" class="save-modal" role="dialog" aria-modal="true">
+    <div class="save-card">
+      <h3>Pilih tempat simpan folder</h3>
+      <p id="saveModalInfo">Simpan isi folder ke Download atau pilih lokasi custom.</p>
+      <button id="saveToDownloadBtn" type="button">1. Download</button>
+      <button id="saveToCustomBtn" class="finish" type="button">2. Custom Location</button>
+      <button id="closeSaveModalBtn" class="secondary" type="button">Batal</button>
+    </div>
+  </div>
+
   <script src="https://cdn.jsdelivr.net/npm/brython@3.11.1/brython.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/brython@3.11.1/brython_stdlib.js"></script>
 
@@ -552,11 +635,18 @@
     window._playcodeBuild = BUILD_TAG;
 
     const STORAGE_KEY = "playcode_ide_files_brython_v1";
+    const ALLOWED_EXT = /\.(playcode|png|jpe?g|webp)$/i;
     const defaultFiles = { "main.playcode": "" };
 
     let files = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null") || { ...defaultFiles };
     let activeFile = Object.keys(files)[0] || "main.playcode";
     if (!files[activeFile]) files[activeFile] = "";
+
+    const folderWorkspace = {
+      name: "",
+      handle: null,
+      files: {}
+    };
 
     let brythonReady = false;
     let engineRetryCount = 0;
@@ -574,7 +664,11 @@
     const lineNumbersEl = document.getElementById("lineNumbers");
     const editorEl = document.getElementById("editor");
     const consoleEl = document.getElementById("console");
-    const assetInputEl = document.getElementById("assetInput");
+    const folderPathLabelEl = document.getElementById("folderPathLabel");
+    const folderItemsEl = document.getElementById("folderItems");
+    const folderFileInputEl = document.getElementById("folderFileInput");
+    const saveModalEl = document.getElementById("saveModal");
+    const saveModalInfoEl = document.getElementById("saveModalInfo");
 
     function updateLineNumbers() {
       const count = Math.max(1, editorEl.value.split("\n").length);
@@ -738,13 +832,8 @@
     });
 
     function toPlayCodeName(raw) {
-      const cleaned = (raw || "").trim().replace(/^\/+|\/+$/g, "");
-      if (!cleaned) return "untitled.playcode";
-      if (cleaned.includes("/") && /\.(py|playcode|txt|json)$/i.test(cleaned)) {
-        return cleaned;
-      }
-      const noExt = cleaned.replace(/\.[^.]+$/, "");
-      return (noExt || "untitled") + ".playcode";
+      const cleaned = (raw || "").trim().replace(/[\\/]/g, "").replace(/\.[^.]+$/, "");
+      return (cleaned || "untitled") + ".playcode";
     }
 
     function saveFiles() {
@@ -753,7 +842,7 @@
 
     function renderFiles() {
       fileListEl.innerHTML = "";
-      Object.keys(files).sort().forEach((name) => {
+      Object.keys(files).forEach((name) => {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "file-item" + (name === activeFile ? " active" : "");
@@ -774,6 +863,203 @@
       editorEl.value = files[activeFile] ?? "";
       updateLineNumbers();
     }
+
+    function renderFolderWorkspace() {
+      if (!folderWorkspace.name) {
+        folderPathLabelEl.textContent = "Belum ada folder dipilih";
+      } else {
+        folderPathLabelEl.textContent = "Folder: " + folderWorkspace.name;
+      }
+
+      const names = Object.keys(folderWorkspace.files).sort();
+      folderItemsEl.innerHTML = "";
+      if (!names.length) {
+        folderItemsEl.innerHTML = '<span class="folder-meta">Folder kosong.</span>';
+        return;
+      }
+
+      for (const name of names) {
+        const item = folderWorkspace.files[name];
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "folder-chip";
+        chip.textContent = name;
+        chip.onclick = () => {
+          if (name.toLowerCase().endsWith(".playcode")) {
+            files[activeFile] = editorEl.value;
+            saveFiles();
+            activeFile = name;
+            files[activeFile] = item.content || "";
+            saveFiles();
+            renderFiles();
+            syncEditor();
+          } else {
+            consoleEl.className = "console ok";
+            consoleEl.textContent = `Aset siap dipakai di kode: load "${name}" as ...`;
+          }
+        };
+        folderItemsEl.appendChild(chip);
+      }
+    }
+
+    document.getElementById("pickerFolderBtn").onclick = async () => {
+      if (typeof window.showDirectoryPicker === "function") {
+        try {
+          const handle = await window.showDirectoryPicker({ mode: "readwrite" });
+          folderWorkspace.handle = handle;
+          folderWorkspace.name = handle.name || "playcode_folder";
+          folderWorkspace.files = {};
+
+          for await (const [entryName, entryHandle] of handle.entries()) {
+            if (entryHandle.kind === "file" && ALLOWED_EXT.test(entryName)) {
+              const f = await entryHandle.getFile();
+              if (entryName.toLowerCase().endsWith(".playcode")) {
+                folderWorkspace.files[entryName] = { kind: "text", content: await f.text(), fileObj: f };
+              } else {
+                const dataUrl = await new Promise((res) => {
+                  const r = new FileReader();
+                  r.onload = () => res(String(r.result || ""));
+                  r.readAsDataURL(f);
+                });
+                folderWorkspace.files[entryName] = { kind: "dataUrl", content: dataUrl, fileObj: f };
+              }
+            }
+          }
+          renderFolderWorkspace();
+          consoleEl.className = "console ok";
+          consoleEl.textContent = `Folder "${folderWorkspace.name}" terbuka.`;
+          return;
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+        }
+      }
+
+      const typed = (prompt("Nama folder baru:") || "").trim().replace(/[\\/]/g, "");
+      if (!typed) return;
+      folderWorkspace.handle = null;
+      folderWorkspace.name = typed;
+      folderWorkspace.files = {};
+      renderFolderWorkspace();
+    };
+    document.getElementById("uploadFolderFilesBtn").onclick = () => {
+      if (!folderWorkspace.name) {
+        alert("Buat atau pilih folder dulu lewat + Folder.");
+        return;
+      }
+      folderFileInputEl.value = "";
+      folderFileInputEl.click();
+    };
+
+    folderFileInputEl.addEventListener("change", async () => {
+      const picked = Array.from(folderFileInputEl.files || []);
+      if (!picked.length) return;
+
+      const rejected = [];
+      for (const file of picked) {
+        if (!ALLOWED_EXT.test(file.name)) {
+          rejected.push(file.name);
+          continue;
+        }
+        if (file.name.toLowerCase().endsWith(".playcode")) {
+          folderWorkspace.files[file.name] = {
+            kind: "text",
+            content: await file.text(),
+            fileObj: file
+          };
+        } else {
+          const dataUrl = await new Promise((res) => {
+            const r = new FileReader();
+            r.onload = () => res(String(r.result || ""));
+            r.readAsDataURL(file);
+          });
+          folderWorkspace.files[file.name] = {
+            kind: "dataUrl",
+            content: dataUrl,
+            fileObj: file
+          };
+        }
+      }
+
+      renderFolderWorkspace();
+      if (rejected.length) {
+        consoleEl.className = "console err";
+        consoleEl.textContent = "Ditolak (hanya .playcode, .png, .jpg, .webp): " + rejected.join(", ");
+      } else {
+        consoleEl.className = "console ok";
+        consoleEl.textContent = `Upload selesai ke folder "${folderWorkspace.name}".`;
+      }
+    });
+
+    document.getElementById("saveFolderBtn").onclick = () => {
+      if (!folderWorkspace.name) {
+        alert("Belum ada folder untuk disimpan.");
+        return;
+      }
+      if (activeFile && activeFile.toLowerCase().endsWith(".playcode")) {
+        folderWorkspace.files[activeFile] = { kind: "text", content: editorEl.value };
+      }
+      saveModalInfoEl.textContent = `Folder "${folderWorkspace.name}" (${Object.keys(folderWorkspace.files).length} file).`;
+      saveModalEl.classList.add("open");
+    };
+
+    document.getElementById("closeSaveModalBtn").onclick = () => {
+      saveModalEl.classList.remove("open");
+    };
+
+    document.getElementById("saveToDownloadBtn").onclick = () => {
+      saveModalEl.classList.remove("open");
+      const folderName = folderWorkspace.name || "playcode_folder";
+      for (const [name, item] of Object.entries(folderWorkspace.files)) {
+        const a = document.createElement("a");
+        if (item.kind === "dataUrl") {
+          a.href = item.content;
+        } else {
+          const blob = new Blob([item.content || ""], { type: "text/plain;charset=utf-8" });
+          a.href = URL.createObjectURL(blob);
+        }
+        a.download = `${folderName}__${name}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        if (a.href.startsWith("blob:")) URL.revokeObjectURL(a.href);
+      }
+      consoleEl.className = "console ok";
+      consoleEl.textContent = `Dikirim ke Download dengan prefix "${folderName}__".`;
+    };
+
+    document.getElementById("saveToCustomBtn").onclick = async () => {
+      saveModalEl.classList.remove("open");
+      if (typeof window.showDirectoryPicker !== "function") {
+        alert("Browser ini tidak mendukung pilih lokasi custom.");
+        return;
+      }
+      try {
+        const parentHandle = await window.showDirectoryPicker({ mode: "readwrite" });
+        const targetDir = await parentHandle.getDirectoryHandle(folderWorkspace.name || "playcode_folder", { create: true });
+
+        for (const [name, item] of Object.entries(folderWorkspace.files)) {
+          const fh = await targetDir.getFileHandle(name, { create: true });
+          const writable = await fh.createWritable();
+          if (item.fileObj) {
+            await writable.write(item.fileObj);
+          } else if (item.kind === "dataUrl") {
+            const resp = await fetch(item.content);
+            await writable.write(await resp.blob());
+          } else {
+            await writable.write(item.content || "");
+          }
+          await writable.close();
+        }
+        folderWorkspace.handle = targetDir;
+        consoleEl.className = "console ok";
+        consoleEl.textContent = `Folder "${folderWorkspace.name}" tersimpan di lokasi custom.`;
+      } catch (err) {
+        if (err && err.name !== "AbortError") {
+          consoleEl.className = "console err";
+          consoleEl.textContent = "Gagal simpan custom: " + err.message;
+        }
+      }
+    };
 
     function runFallbackJS(source) {
       const lines = source.split(/\r?\n/);
@@ -807,13 +1093,12 @@
       files[activeFile] = editorEl.value;
       saveFiles();
       const content = editorEl.value;
-      const safeName = activeFile.replace(/\//g, "_");
 
       if (typeof window.showSaveFilePicker === "function") {
         try {
           const handle = await window.showSaveFilePicker({
-            suggestedName: safeName,
-            types: [{ description: "PlayCode File", accept: { "text/plain": [".playcode", ".py", ".txt"] } }]
+            suggestedName: activeFile,
+            types: [{ description: "PlayCode File", accept: { "text/plain": [".playcode", ".txt"] } }]
           });
           const writable = await handle.createWritable();
           await writable.write(content);
@@ -830,7 +1115,7 @@
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = safeName;
+      a.download = activeFile;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -839,52 +1124,8 @@
       consoleEl.textContent = `File "${activeFile}" dikirim ke Download/penyimpanan lokal.`;
     }
 
-    document.getElementById("addFolderBtn").onclick = () => {
-      const raw = prompt("Nama folder (contoh: main atau main/assets):");
-      if (!raw) return;
-      const folder = raw.trim().replace(/^\/+|\/+$/g, "");
-      if (!folder) return;
-      const keep = folder + "/.keep";
-      if (!files[keep]) {
-        files[keep] = "";
-        saveFiles();
-        renderFiles();
-      }
-    };
-
-    document.getElementById("addAssetBtn").onclick = () => {
-      assetInputEl.value = "";
-      assetInputEl.click();
-    };
-
-    assetInputEl.addEventListener("change", async () => {
-      const picked = Array.from(assetInputEl.files || []);
-      if (!picked.length) return;
-      const folder = (prompt("Simpan ke folder mana? (kosongkan untuk ROOT, mis. main):", "main") || "")
-        .trim()
-        .replace(/^\/+|\/+$/g, "");
-
-      for (const file of picked) {
-        const targetPath = folder ? `${folder}/${file.name}` : file.name;
-        if (file.type.startsWith("image/")) {
-          const dataUrl = await new Promise((resolve) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result || ""));
-            reader.readAsDataURL(file);
-          });
-          files[targetPath] = dataUrl;
-        } else {
-          files[targetPath] = await file.text();
-        }
-      }
-      activeFile = folder ? `${folder}/${picked[0].name}` : picked[0].name;
-      saveFiles();
-      renderFiles();
-      syncEditor();
-    });
-
     document.getElementById("addFileBtn").onclick = () => {
-      const raw = prompt("Nama file baru (contoh: main/main.py atau level1):");
+      const raw = prompt("Nama file baru (otomatis .playcode):");
       if (!raw) return;
       const name = toPlayCodeName(raw);
       if (files[name]) return alert("File sudah ada.");
@@ -980,6 +1221,7 @@
     });
 
     renderFiles();
+    renderFolderWorkspace();
     syncEditor();
   </script>
 </body>
