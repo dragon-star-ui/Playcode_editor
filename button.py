@@ -2,25 +2,66 @@ class ButtonManager:
     def __init__(self):
         self.buttons = {}
 
+    def clear(self):
+        self.buttons.clear()
+
+    def register(self, spec):
+        spec_dict = dict(spec or {})
+        name = str(spec_dict.get("name") or "button")
+        props = dict(spec_dict.get("props") or {})
+        handlers = dict(spec_dict.get("handlers") or {})
+
+        skin_val = props.get("skin", props.get("asset_alias", ""))
+        record = {
+            "name": name,
+            "base": str(spec_dict.get("base") or "button"),
+            "x": float(props.get("x", 0)),
+            "y": float(props.get("y", 0)),
+            "w": float(props.get("w", 120)),
+            "h": float(props.get("h", 40)),
+            "pad_x": float(props.get("pad_x", 0)),
+            "pad_y": float(props.get("pad_y", 0)),
+            "fit": self._normalize_fit(props.get("fit", "contain")),
+            "enabled": bool(props.get("enabled", True)),
+            "skin": str(skin_val or ""),
+            "asset_alias": str(props.get("asset_alias", skin_val or "")),
+            "label": str(props.get("label", name)),
+            "props": props,
+            "handlers": handlers,
+        }
+        self.buttons[name] = record
+        return record
+
+    @staticmethod
+    def _normalize_fit(mode):
+        val = str(mode or "contain").lower()
+        return val if val in ("contain", "cover", "stretch") else "contain"
+
     def register_button(self, name, props=None):
         key = str(name)
         p = dict(props or {})
         existing = self.buttons.get(key, {})
         skin_val = p.get("skin", p.get("asset_alias", existing.get("skin", "")))
-        self.buttons[key] = {
+        record = {
+            "name": key,
+            "base": str(existing.get("base", "button")),
             "x": float(p.get("x", existing.get("x", 0))),
             "y": float(p.get("y", existing.get("y", 0))),
             "w": float(p.get("w", existing.get("w", 120))),
             "h": float(p.get("h", existing.get("h", 40))),
             "pad_x": float(p.get("pad_x", existing.get("pad_x", 0))),
             "pad_y": float(p.get("pad_y", existing.get("pad_y", 0))),
-            "fit": str(p.get("fit", existing.get("fit", "contain"))),
+            "fit": self._normalize_fit(p.get("fit", existing.get("fit", "contain"))),
             "enabled": bool(p.get("enabled", existing.get("enabled", True))),
             "skin": str(skin_val or ""),
             "asset_alias": str(p.get("asset_alias", skin_val or "")),
             "label": str(p.get("label", existing.get("label", key))),
+            "props": p,
+            "handlers": dict(existing.get("handlers") or {}),
             "on_click": p.get("on_click", existing.get("on_click")),
         }
+        self.buttons[key] = record
+        return record
 
     def set_prop(self, name, prop, value):
         key = str(name)
@@ -36,8 +77,7 @@ class ButtonManager:
             btn["skin"] = val
             btn["asset_alias"] = val
         elif prop == "fit":
-            mode = str(value or "contain").lower()
-            btn["fit"] = mode if mode in ("contain", "cover", "stretch") else "contain"
+            btn["fit"] = self._normalize_fit(value)
         else:
             btn[str(prop)] = value
 
