@@ -394,9 +394,10 @@
         <div class="folder-head">
           <div>
             <strong style="font-size:13px;">Folder Workspace</strong>
-            <div id="folderPathLabel" class="folder-meta">Belum ada folder dibuat</div>
+            <div id="folderPathLabel" class="folder-meta">Belum ada folder dibuka</div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button id="openFolderBtn" class="secondary" type="button">Open Folder</button>
             <button id="pickerFolderBtn" class="secondary" type="button">+ Folder</button>
             <button id="saveFolderBtn" class="finish" type="button">Save</button>
             <button id="toggleFolderViewBtn" class="secondary" type="button" title="Lipat/buka preview folder">-</button>
@@ -428,8 +429,9 @@
     <div class="save-card">
       <h3>Simpan folder ke HP</h3>
       <p id="saveModalInfo">Simpan isi folder ke Download atau pilih lokasi custom.</p>
+      <button id="saveOpenedDirectBtn" class="finish" type="button">Simpan ke Folder Terbuka (Timpa)</button>
       <button id="saveToDownloadBtn" type="button">1. Download</button>
-      <button id="saveToCustomBtn" class="finish" type="button">2. Custom Location</button>
+      <button id="saveToCustomBtn" class="secondary" type="button">2. Custom Location</button>
       <button id="closeSaveModalBtn" class="secondary" type="button">Batal</button>
     </div>
   </div>
@@ -452,6 +454,23 @@
         if not raw:
             return {}
         return {str(k): str(raw[k]) for k in raw}
+
+    def _collect_asset_aliases():
+        out = {}
+        mgr = getattr(window, "_assetManager", None)
+        if mgr is None:
+            return out
+        for attr in ("aliases", "alias_map", "assets", "registry"):
+            data = getattr(mgr, attr, None)
+            if isinstance(data, dict):
+                for k, v in data.items():
+                    if isinstance(v, dict):
+                        ref = v.get("path") or v.get("file") or v.get("name") or ""
+                    else:
+                        ref = str(v or "")
+                    if ref:
+                        out[str(k)] = str(ref)
+        return out
 
     def _mount_engine_source(code, asset_code="", button_code=""):
         try:
@@ -532,7 +551,8 @@
 
     def _render_buttons_preview():
         reg = _folder_registry()
-        window._drawPreviewWithAssets(reg)
+        aliases = _collect_asset_aliases()
+        window._drawPreviewWithAssets(reg, aliases)
 
     def _smart_fix_for_line(source, line_label, raw_msg, default_hint):
         lines = str(source or "").splitlines()
@@ -691,6 +711,7 @@
     window._playcodeBuild = BUILD_TAG;
 
     const STORAGE_KEY = "playcode_ide_files_brython_v1";
+    const FOLDER_META_KEY = "playcode_ide_folder_meta_v1";
     const ALLOWED_EXT = /\.(playcode|png|jpe?g|webp)$/i;
     const defaultFiles = { "main.playcode": "" };
 
@@ -698,13 +719,25 @@
     let activeFile = Object.keys(files)[0] || "main.playcode";
     if (!(activeFile in files)) files[activeFile] = "";
 
-    const folderWorkspace = {
-      name: "",
+    const savedMeta = JSON.parse(localStorage.getItem(FOLDER_META_KEY) || "null") || {
+      tabs: [],
       activeTab: "",
+      createdBySite: {}
+    };
+
+    const folderWorkspace = {
+      name: savedMeta.activeTab || "",
+      activeTab: savedMeta.activeTab || "",
       collapsed: false,
-      handle: null,
+      handles: {},
+      createdBySite: savedMeta.createdBySite || {},
+      dirtyFiles: {},
       folders: {}
     };
+    for (const t of (savedMeta.tabs || [])) {
+      if (!folderWorkspace.folders[t]) folderWorkspace.folders[t] = {};
+    }
+
     window.PC_FOLDER_NAME = "";
     window.PC_FOLDER_FILES = {};
 
@@ -734,6 +767,17 @@
     const folderFileInputEl = document.getElementById("folderFileInput");
     const saveModalEl = document.getElementById("saveModal");
     const saveModalInfoEl = document.getElementById("saveModalInfo");
+    const saveOpenedDirectBtn = document.getElementById("saveOpenedDirectBtn");
+
+    function persistFolderMeta() {
+      const tabs = Object.keys(folderWorkspace.folders);
+      const activeTab = folderWorkspace.activeTab || folderWorkspace.name || "";
+      localStorage.setItem(FOLDER_META_KEY, JSON.stringify({
+        tabs,
+        activeTab,
+        createdBySite: folderWorkspace.createdBySite
+      }));
+    }
 
     function getActiveFolderFiles() {
       const key = folderWorkspace.activeTab || folderWorkspace.name;
@@ -748,81 +792,100 @@
       window.PC_FOLDER_NAME = activeName;
       const current = folderWorkspace.folders[activeName] || {};
       const mapped = {};
-      for (const [k, item] of Object.entries(current)) {
-        mapped[k] = item.content || "";
-      }
+      for (const [k, item] of Object.entries(current)) mapped[k] = item.content || "";
       window.PC_FOLDER_FILES = mapped;
     }
 
-    function findImageDataUrl(reg, sourceText) {
-      const loadMatch = String(sourceText || "").match(/load\s+"([^"]+)"/i);
-      if (loadMatch) {
-        const target = loadMatch[1].trim();
-        if (reg[target] && reg[target].startsWith("data:image/")) return reg[target];
-        const base = target.split("/").pop();
-        for (const [k, v] of Object.entries(reg)) {
-          if ((k === target || k.endsWith("/" + base)) && String(v).startsWith("data:image/")) {
-            return v;
-          }
-        }
-      }
+    function resolveAssetDataUrl(ref, reg, aliases) {
+      if (!ref) return "";
+      const mapped = (aliases && aliases[ref]) ? aliases[ref] : ref;
+      if (typeof reg[mapped] === "string" && reg[mapped].startsWith("data:image/")) return reg[mapped];
+      if (typeof reg[ref] === "string" && reg[ref].startsWith("data:image/")) return reg[ref];
+      const base = String(mapped).split("/").pop();
       for (const [k, v] of Object.entries(reg)) {
-        if (/\.(png|jpe?g|webp)$/i.test(k) && String(v).startsWith("data:image/")) {
-          return v;
-        }
+        if ((k === mapped || k.endsWith("/" + base)) && String(v).startsWith("data:image/")) return v;
       }
       return "";
     }
 
-    window._drawPreviewWithAssets = function (regObj) {
+    window._drawPreviewWithAssets = function (regObj, aliasObj) {
       const ctx = previewCanvasEl.getContext("2d");
       const w = previewCanvasEl.width;
       const h = previewCanvasEl.height;
       ctx.clearRect(0, 0, w, h);
 
-      const reg = {};
-      if (regObj) {
-        for (const k of Object.keys(regObj)) reg[String(k)] = String(regObj[k] || "");
-      }
-      const imgUrl = findImageDataUrl(reg, editorEl.value);
+      const reg = regObj || {};
+      const aliases = aliasObj || {};
+      const btnMgr = window._buttonManager;
+      const buttons = (btnMgr && btnMgr.buttons) ? btnMgr.buttons : {};
 
-      const drawButtons = () => {
-        const btnMgr = window._buttonManager;
-        const buttons = (btnMgr && btnMgr.buttons) ? btnMgr.buttons : { StartButton: { x: 120, y: 40, w: 140, h: 44, enabled: true } };
-        for (const [name, btn] of Object.entries(buttons)) {
-          if (btn && btn.enabled === false) continue;
-          const x = Number(btn.x ?? 120);
-          const y = Number(btn.y ?? 40);
-          const bw = Number(btn.w ?? 140);
-          const bh = Number(btn.h ?? 44);
-          const cy = h - y - bh;
-          ctx.fillStyle = "rgba(37, 99, 235, 0.85)";
-          ctx.fillRect(x, cy, bw, bh);
+      for (const [name, btn] of Object.entries(buttons)) {
+        if (btn && btn.enabled === false) continue;
+        const x = Number(btn.x ?? 0);
+        const y = Number(btn.y ?? 0);
+        const bw = Math.max(16, Number(btn.w ?? 120));
+        const bh = Math.max(16, Number(btn.h ?? 40));
+        const padX = Math.max(0, Number(btn.pad_x ?? 0));
+        const padY = Math.max(0, Number(btn.pad_y ?? 0));
+        const cy = h - y - bh;
+        const skinRef = String(btn.skin || btn.asset_alias || "");
+        const imgUrl = resolveAssetDataUrl(skinRef, reg, aliases);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x, cy, bw, bh);
+        ctx.clip();
+        ctx.fillStyle = "#1e293b";
+        ctx.fillRect(x, cy, bw, bh);
+
+        const drawFrame = () => {
+          ctx.strokeStyle = "#60a5fa";
+          ctx.strokeRect(x, cy, bw, bh);
           ctx.fillStyle = "#ffffff";
-          ctx.font = "12px sans-serif";
-          ctx.fillText(String(name), x + 8, cy + 24);
-        }
-      };
-
-      if (imgUrl) {
-        const img = new Image();
-        img.onload = () => {
-          ctx.clearRect(0, 0, w, h);
-          ctx.drawImage(img, 0, 0, w, h);
-          drawButtons();
+          ctx.font = "11px sans-serif";
+          ctx.fillText(String(btn.label || name), x + 6, cy + 14);
         };
-        img.src = imgUrl;
-      } else {
-        drawButtons();
+
+        if (imgUrl) {
+          const img = new Image();
+          img.onload = () => {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(x + padX, cy + padY, Math.max(1, bw - padX * 2), Math.max(1, bh - padY * 2));
+            ctx.clip();
+            const innerW = Math.max(1, bw - padX * 2);
+            const innerH = Math.max(1, bh - padY * 2);
+            const fit = String(btn.fit || "contain");
+            let dw = innerW, dh = innerH, dx = x + padX, dy = cy + padY;
+            if (fit !== "stretch" && img.naturalWidth && img.naturalHeight) {
+              const rImg = img.naturalWidth / img.naturalHeight;
+              const rBox = innerW / innerH;
+              if (fit === "cover" ? rImg > rBox : rImg < rBox) {
+                dh = innerH; dw = innerH * rImg;
+              } else {
+                dw = innerW; dh = innerW / rImg;
+              }
+              dx = x + padX + (innerW - dw) / 2;
+              dy = cy + padY + (innerH - dh) / 2;
+            }
+            ctx.drawImage(img, dx, dy, dw, dh);
+            ctx.restore();
+            drawFrame();
+          };
+          img.src = imgUrl;
+        } else {
+          ctx.fillStyle = "#2563eb";
+          ctx.fillRect(x, cy, bw, bh);
+          drawFrame();
+        }
+        ctx.restore();
       }
     };
 
     function updateLineNumbers() {
       const count = Math.max(1, editorEl.value.split("\n").length);
       let nums = "";
-      for (let i = 1; i <= count; i++) {
-        nums += i + (i < count ? "\n" : "");
-      }
+      for (let i = 1; i <= count; i++) nums += i + (i < count ? "\n" : "");
       lineNumbersEl.textContent = nums;
       lineNumbersEl.scrollTop = editorEl.scrollTop;
     }
@@ -867,7 +930,6 @@
       consoleEl.className = "console err";
       consoleEl.textContent = "Error:\n" + (e.message || e.type) + "\nsyntax: syntax error";
     });
-
     window.addEventListener("unhandledrejection", (e) => {
       consoleEl.className = "console err";
       consoleEl.textContent = "Error:\n" + formatErr(e.reason);
@@ -959,11 +1021,9 @@
 
     function renderFiles() {
       fileListEl.innerHTML = "";
-      const names = Object.keys(files);
-      for (const name of names) {
+      for (const name of Object.keys(files)) {
         const row = document.createElement("div");
         row.className = "file-row";
-
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "file-item" + (name === activeFile ? " active" : "");
@@ -975,7 +1035,6 @@
           renderFiles();
           syncEditor();
         };
-
         const delBtn = document.createElement("button");
         delBtn.type = "button";
         delBtn.className = "file-del";
@@ -995,7 +1054,6 @@
           renderFiles();
           syncEditor();
         };
-
         row.appendChild(btn);
         row.appendChild(delBtn);
         fileListEl.appendChild(row);
@@ -1011,8 +1069,10 @@
     function renderFolderWorkspace() {
       const folderNames = Object.keys(folderWorkspace.folders);
       const currentName = folderWorkspace.activeTab || folderWorkspace.name || "";
-
-      folderPathLabelEl.textContent = currentName ? "Folder aktif: " + currentName : "Belum ada folder dibuat";
+      const hasHandle = Boolean(currentName && folderWorkspace.handles[currentName]);
+      folderPathLabelEl.textContent = currentName
+        ? `Folder aktif: ${currentName}${hasHandle ? " (terhubung izin)" : " (perlu Open Folder/simpan)"}`
+        : "Belum ada folder dibuka";
       folderManagerTitleEl.textContent = currentName ? `File manager: ${currentName}` : "Isi folder";
       toggleFolderViewBtn.textContent = folderWorkspace.collapsed ? "+" : "-";
       folderManagerEl.classList.toggle("collapsed", Boolean(folderWorkspace.collapsed));
@@ -1027,6 +1087,7 @@
           folderWorkspace.activeTab = fname;
           folderWorkspace.name = fname;
           folderWorkspace.collapsed = false;
+          persistFolderMeta();
           renderFolderWorkspace();
         };
         folderTabsEl.appendChild(tab);
@@ -1040,7 +1101,6 @@
         syncFolderBridge();
         return;
       }
-
       for (const name of names) {
         const item = currentFiles[name];
         const chip = document.createElement("button");
@@ -1057,7 +1117,6 @@
             renderFiles();
             syncEditor();
           } else {
-            window._drawPreviewWithAssets(window.PC_FOLDER_FILES);
             consoleEl.className = "console ok";
             consoleEl.textContent = `Aset siap dipakai: load "${name}" as ...`;
           }
@@ -1066,28 +1125,85 @@
       }
       syncFolderBridge();
     }
+  </script>
+  <script>
     document.getElementById("toggleFolderViewBtn").onclick = () => {
       folderWorkspace.collapsed = !folderWorkspace.collapsed;
       renderFolderWorkspace();
     };
 
+    document.getElementById("openFolderBtn").onclick = async () => {
+      if (typeof window.showDirectoryPicker !== "function") {
+        return alert("Browser ini tidak mendukung buka folder langsung.");
+      }
+      try {
+        const handle = await window.showDirectoryPicker({ mode: "readwrite" });
+        const folderName = handle.name || "playcode_folder";
+        folderWorkspace.handles[folderName] = handle;
+        if (!folderWorkspace.folders[folderName]) folderWorkspace.folders[folderName] = {};
+        if (!(folderName in folderWorkspace.createdBySite)) {
+          folderWorkspace.createdBySite[folderName] = false;
+        }
+        const targetFiles = folderWorkspace.folders[folderName];
+
+        for await (const [entryName, entryHandle] of handle.entries()) {
+          if (entryHandle.kind === "file" && ALLOWED_EXT.test(entryName)) {
+            const f = await entryHandle.getFile();
+            if (entryName.toLowerCase().endsWith(".playcode")) {
+              targetFiles[entryName] = { kind: "text", content: await f.text(), fileObj: f };
+            } else {
+              const dataUrl = await new Promise((res) => {
+                const r = new FileReader();
+                r.onload = () => res(String(r.result || ""));
+                r.readAsDataURL(f);
+              });
+              targetFiles[entryName] = { kind: "dataUrl", content: dataUrl, fileObj: f };
+            }
+          }
+        }
+        folderWorkspace.activeTab = folderName;
+        folderWorkspace.name = folderName;
+        folderWorkspace.collapsed = false;
+        persistFolderMeta();
+        renderFolderWorkspace();
+        consoleEl.className = "console ok";
+        consoleEl.textContent = `Folder "${folderName}" dibuka ulang di workspace.`;
+      } catch (err) {
+        if (err && err.name !== "AbortError") {
+          consoleEl.className = "console err";
+          consoleEl.textContent = "Gagal buka folder: " + err.message;
+        }
+      }
+    };
+
     document.getElementById("pickerFolderBtn").onclick = () => {
       const typed = (prompt("Nama folder baru:") || "").trim().replace(/[\\/]/g, "");
       if (!typed) return;
-      if (!folderWorkspace.folders[typed]) {
-        folderWorkspace.folders[typed] = {};
-      }
+      if (!folderWorkspace.folders[typed]) folderWorkspace.folders[typed] = {};
+      folderWorkspace.createdBySite[typed] = true;
       folderWorkspace.activeTab = typed;
       folderWorkspace.name = typed;
       folderWorkspace.collapsed = false;
+      persistFolderMeta();
       renderFolderWorkspace();
       consoleEl.className = "console ok";
-      consoleEl.textContent = `Folder "${typed}" terbuka di workspace.`;
+      consoleEl.textContent = `Folder "${typed}" dibuat di workspace.`;
     };
 
     document.getElementById("uploadFolderFilesBtn").onclick = () => {
       const activeName = folderWorkspace.activeTab || folderWorkspace.name;
-      if (!activeName) return alert("Buat folder dulu lewat + Folder.");
+      if (!activeName) return alert("Buat atau buka folder dulu lewat Open Folder / + Folder.");
+
+      if (!folderWorkspace.createdBySite[activeName]) {
+        const ok = confirm(
+          `Folder "${activeName}" bukan buatan langsung website ini (bisa jadi folder luar seperti Download). Apakah benar ini folder hasil/proyek website ini dan aman untuk upload file?`
+        );
+        if (!ok) {
+          consoleEl.className = "console err";
+          consoleEl.textContent = `Upload dibatalkan demi keamanan untuk folder "${activeName}".`;
+          return;
+        }
+      }
       folderFileInputEl.value = "";
       folderFileInputEl.click();
     };
@@ -1096,9 +1212,11 @@
       const activeName = folderWorkspace.activeTab || folderWorkspace.name;
       if (!activeName) return;
       const targetFiles = getActiveFolderFiles();
+      const dirtyMap = folderWorkspace.dirtyFiles[activeName] || {};
+      folderWorkspace.dirtyFiles[activeName] = dirtyMap;
+
       const picked = Array.from(folderFileInputEl.files || []);
       if (!picked.length) return;
-
       const rejected = [];
       for (const file of picked) {
         if (!ALLOWED_EXT.test(file.name)) {
@@ -1115,6 +1233,7 @@
           });
           targetFiles[file.name] = { kind: "dataUrl", content: dataUrl, fileObj: file };
         }
+        dirtyMap[file.name] = true;
       }
       renderFolderWorkspace();
       if (rejected.length) {
@@ -1122,7 +1241,7 @@
         consoleEl.textContent = "Ditolak (hanya .playcode, .png, .jpg, .webp): " + rejected.join(", ");
       } else {
         consoleEl.className = "console ok";
-        consoleEl.textContent = `Upload selesai ke folder "${activeName}".`;
+        consoleEl.textContent = `Upload selesai ke folder "${activeName}". Klik Save untuk menyimpan.`;
       }
     });
 
@@ -1134,11 +1253,49 @@
         targetFiles[activeFile] = { kind: "text", content: editorEl.value };
       }
       syncFolderBridge();
-      saveModalInfoEl.textContent = `Simpan folder "${activeName}" (${Object.keys(targetFiles).length} file).`;
+      const dirtyCount = Object.keys(folderWorkspace.dirtyFiles[activeName] || {}).length;
+      const hasHandle = Boolean(folderWorkspace.handles[activeName]);
+      saveOpenedDirectBtn.style.display = hasHandle ? "block" : "none";
+      saveModalInfoEl.textContent =
+        `Folder "${activeName}" (${Object.keys(targetFiles).length} file, ${dirtyCount} baru/diubah).`;
       saveModalEl.classList.add("open");
     };
 
     document.getElementById("closeSaveModalBtn").onclick = () => saveModalEl.classList.remove("open");
+
+    saveOpenedDirectBtn.onclick = async () => {
+      saveModalEl.classList.remove("open");
+      const folderName = folderWorkspace.activeTab || folderWorkspace.name;
+      const handle = folderWorkspace.handles[folderName];
+      if (!handle) return alert("Izin folder belum terbuka. Klik Open Folder dulu.");
+
+      const ok = confirm(
+        `Izinkan timpa file di folder "${folderName}" dengan isi workspace saat ini?`
+      );
+      if (!ok) return;
+
+      const targetFiles = folderWorkspace.folders[folderName] || {};
+      try {
+        for (const [name, item] of Object.entries(targetFiles)) {
+          const fh = await handle.getFileHandle(name, { create: true });
+          const writable = await fh.createWritable();
+          if (item.fileObj) await writable.write(item.fileObj);
+          else if (item.kind === "dataUrl") {
+            const resp = await fetch(item.content);
+            await writable.write(await resp.blob());
+          } else await writable.write(item.content || "");
+          await writable.close();
+        }
+        folderWorkspace.dirtyFiles[folderName] = {};
+        consoleEl.className = "console ok";
+        consoleEl.textContent = `Folder "${folderName}" berhasil ditimpa sesuai isi workspace.`;
+      } catch (err) {
+        if (err && err.name !== "AbortError") {
+          consoleEl.className = "console err";
+          consoleEl.textContent = "Gagal menimpa folder: " + err.message;
+        }
+      }
+    };
 
     document.getElementById("saveToDownloadBtn").onclick = () => {
       saveModalEl.classList.remove("open");
@@ -1158,6 +1315,7 @@
         a.remove();
         if (a.href.startsWith("blob:")) URL.revokeObjectURL(a.href);
       }
+      folderWorkspace.dirtyFiles[folderName] = {};
       consoleEl.className = "console ok";
       consoleEl.textContent = `Folder "${folderName}" dikirim ke Download.`;
     };
@@ -1182,7 +1340,11 @@
           } else await writable.write(item.content || "");
           await writable.close();
         }
-        folderWorkspace.handle = targetDir;
+        folderWorkspace.handles[folderName] = targetDir;
+        folderWorkspace.createdBySite[folderName] = true;
+        folderWorkspace.dirtyFiles[folderName] = {};
+        persistFolderMeta();
+        renderFolderWorkspace();
         consoleEl.className = "console ok";
         consoleEl.textContent = `Folder "${folderName}" tersimpan di lokasi custom.`;
       } catch (err) {
