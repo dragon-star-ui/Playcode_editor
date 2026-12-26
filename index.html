@@ -248,15 +248,8 @@
       justify-content: space-between;
       margin-bottom: 8px;
     }
-    .folder-meta {
-      font-size: 12px;
-      color: #94a3b8;
-    }
-    .folder-items {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
+    .folder-meta { font-size: 12px; color: #94a3b8; }
+    .folder-items { display: flex; flex-wrap: wrap; gap: 6px; }
     .folder-chip {
       background: #111827;
       border: 1px solid #1f2937;
@@ -397,7 +390,6 @@
       <button id="closeSaveModalBtn" class="secondary" type="button">Batal</button>
     </div>
   </div>
-
   <script src="https://cdn.jsdelivr.net/npm/brython@3.11.1/brython.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/brython@3.11.1/brython_stdlib.js"></script>
 
@@ -411,6 +403,12 @@
         ns = {"__name__": mod_name, "__package__": ""}
         exec(code, ns)
         return ns.get(cls_name)
+
+    def _folder_registry():
+        raw = getattr(window, "PC_FOLDER_FILES", None)
+        if not raw:
+            return {}
+        return {str(k): str(raw[k]) for k in raw}
 
     def _mount_engine_source(code, asset_code="", button_code=""):
         try:
@@ -426,13 +424,20 @@
                 "PLAYCODE_ERR::Line 1: PlayCodeEngine not found in engine.py.\nFix: Open engine.py and define class PlayCodeEngine.\nsyntax: syntax error"
             )
 
+        window._assetCode = asset_code or ""
+        window._buttonCode = button_code or ""
+        window._engineCls = engine_cls
+
         asset_mgr = None
         btn_mgr = None
+        reg = _folder_registry()
+        root = str(getattr(window, "PC_FOLDER_NAME", "") or "main")
+
         if asset_code:
             try:
                 asset_cls = _exec_module(asset_code, "playcode_asset_module", "AssetManager")
                 if asset_cls is not None:
-                    asset_mgr = asset_cls(project_root="main", file_registry={})
+                    asset_mgr = asset_cls(project_root=root, file_registry=reg)
             except Exception:
                 asset_mgr = None
         if button_code:
@@ -455,6 +460,32 @@
                 window._brythonEngine = engine_cls()
         except Exception:
             window._brythonEngine = engine_cls()
+
+    def _sync_folder_managers():
+        reg = _folder_registry()
+        root = str(getattr(window, "PC_FOLDER_NAME", "") or "main")
+        asset_code = str(getattr(window, "_assetCode", "") or "")
+        engine_cls = getattr(window, "_engineCls", None)
+        btn_mgr = getattr(window, "_buttonManager", None)
+
+        asset_mgr = None
+        if asset_code:
+            try:
+                asset_cls = _exec_module(asset_code, "playcode_asset_module", "AssetManager")
+                if asset_cls is not None:
+                    asset_mgr = asset_cls(project_root=root, file_registry=reg)
+            except Exception:
+                asset_mgr = getattr(window, "_assetManager", None)
+
+        window._assetManager = asset_mgr
+        if engine_cls is not None:
+            try:
+                sig = inspect.signature(engine_cls.__init__)
+                params = sig.parameters
+                if "asset_manager" in params and "button_manager" in params:
+                    window._brythonEngine = engine_cls(asset_manager=asset_mgr, button_manager=btn_mgr)
+            except Exception:
+                pass
 
     def _render_buttons_preview():
         canvas = document["previewCanvas"]
@@ -601,6 +632,7 @@
         return _normalize_playcode_block("\n".join(parts), source=source, default_kind=kind)
 
     def run_with_brython(source):
+        _sync_folder_managers()
         eng = getattr(window, "_brythonEngine", None)
         if eng is None:
             raise RuntimeError(
@@ -647,6 +679,8 @@
       handle: null,
       files: {}
     };
+    window.PC_FOLDER_NAME = "";
+    window.PC_FOLDER_FILES = {};
 
     let brythonReady = false;
     let engineRetryCount = 0;
@@ -669,6 +703,15 @@
     const folderFileInputEl = document.getElementById("folderFileInput");
     const saveModalEl = document.getElementById("saveModal");
     const saveModalInfoEl = document.getElementById("saveModalInfo");
+
+    function syncFolderBridge() {
+      window.PC_FOLDER_NAME = folderWorkspace.name || "";
+      const mapped = {};
+      for (const [k, item] of Object.entries(folderWorkspace.files)) {
+        mapped[k] = item.content || "";
+      }
+      window.PC_FOLDER_FILES = mapped;
+    }
 
     function updateLineNumbers() {
       const count = Math.max(1, editorEl.value.split("\n").length);
@@ -778,12 +821,10 @@
         loaderActionsEl.classList.remove("show");
         overlayEl.classList.remove("done");
       }
-
       if (window._brythonEngine) {
         window._onBrythonReady(true, "The editor engine is ready.");
         return;
       }
-
       if (typeof window._mountEngineSource !== "function") {
         engineRetryCount += 1;
         if (engineRetryCount <= MAX_ENGINE_RETRIES) {
@@ -797,7 +838,6 @@
         loaderActionsEl.classList.add("show");
         return;
       }
-
       const url = "./engine.py?v=" + Date.now() + "&b=" + BUILD_TAG;
       Promise.all([
         fetch(url, { cache: "no-store" }).then((res) => {
@@ -865,19 +905,14 @@
     }
 
     function renderFolderWorkspace() {
-      if (!folderWorkspace.name) {
-        folderPathLabelEl.textContent = "Belum ada folder dipilih";
-      } else {
-        folderPathLabelEl.textContent = "Folder: " + folderWorkspace.name;
-      }
-
+      folderPathLabelEl.textContent = folderWorkspace.name ? "Folder: " + folderWorkspace.name : "Belum ada folder dipilih";
       const names = Object.keys(folderWorkspace.files).sort();
       folderItemsEl.innerHTML = "";
       if (!names.length) {
         folderItemsEl.innerHTML = '<span class="folder-meta">Folder kosong.</span>';
+        syncFolderBridge();
         return;
       }
-
       for (const name of names) {
         const item = folderWorkspace.files[name];
         const chip = document.createElement("button");
@@ -900,8 +935,8 @@
         };
         folderItemsEl.appendChild(chip);
       }
+      syncFolderBridge();
     }
-
     document.getElementById("pickerFolderBtn").onclick = async () => {
       if (typeof window.showDirectoryPicker === "function") {
         try {
@@ -909,7 +944,6 @@
           folderWorkspace.handle = handle;
           folderWorkspace.name = handle.name || "playcode_folder";
           folderWorkspace.files = {};
-
           for await (const [entryName, entryHandle] of handle.entries()) {
             if (entryHandle.kind === "file" && ALLOWED_EXT.test(entryName)) {
               const f = await entryHandle.getFile();
@@ -933,7 +967,6 @@
           if (err && err.name === "AbortError") return;
         }
       }
-
       const typed = (prompt("Nama folder baru:") || "").trim().replace(/[\\/]/g, "");
       if (!typed) return;
       folderWorkspace.handle = null;
@@ -941,11 +974,9 @@
       folderWorkspace.files = {};
       renderFolderWorkspace();
     };
+
     document.getElementById("uploadFolderFilesBtn").onclick = () => {
-      if (!folderWorkspace.name) {
-        alert("Buat atau pilih folder dulu lewat + Folder.");
-        return;
-      }
+      if (!folderWorkspace.name) return alert("Buat atau pilih folder dulu lewat + Folder.");
       folderFileInputEl.value = "";
       folderFileInputEl.click();
     };
@@ -953,7 +984,6 @@
     folderFileInputEl.addEventListener("change", async () => {
       const picked = Array.from(folderFileInputEl.files || []);
       if (!picked.length) return;
-
       const rejected = [];
       for (const file of picked) {
         if (!ALLOWED_EXT.test(file.name)) {
@@ -961,25 +991,16 @@
           continue;
         }
         if (file.name.toLowerCase().endsWith(".playcode")) {
-          folderWorkspace.files[file.name] = {
-            kind: "text",
-            content: await file.text(),
-            fileObj: file
-          };
+          folderWorkspace.files[file.name] = { kind: "text", content: await file.text(), fileObj: file };
         } else {
           const dataUrl = await new Promise((res) => {
             const r = new FileReader();
             r.onload = () => res(String(r.result || ""));
             r.readAsDataURL(file);
           });
-          folderWorkspace.files[file.name] = {
-            kind: "dataUrl",
-            content: dataUrl,
-            fileObj: file
-          };
+          folderWorkspace.files[file.name] = { kind: "dataUrl", content: dataUrl, fileObj: file };
         }
       }
-
       renderFolderWorkspace();
       if (rejected.length) {
         consoleEl.className = "console err";
@@ -991,20 +1012,16 @@
     });
 
     document.getElementById("saveFolderBtn").onclick = () => {
-      if (!folderWorkspace.name) {
-        alert("Belum ada folder untuk disimpan.");
-        return;
-      }
+      if (!folderWorkspace.name) return alert("Belum ada folder untuk disimpan.");
       if (activeFile && activeFile.toLowerCase().endsWith(".playcode")) {
         folderWorkspace.files[activeFile] = { kind: "text", content: editorEl.value };
       }
+      syncFolderBridge();
       saveModalInfoEl.textContent = `Folder "${folderWorkspace.name}" (${Object.keys(folderWorkspace.files).length} file).`;
       saveModalEl.classList.add("open");
     };
 
-    document.getElementById("closeSaveModalBtn").onclick = () => {
-      saveModalEl.classList.remove("open");
-    };
+    document.getElementById("closeSaveModalBtn").onclick = () => saveModalEl.classList.remove("open");
 
     document.getElementById("saveToDownloadBtn").onclick = () => {
       saveModalEl.classList.remove("open");
@@ -1030,24 +1047,19 @@
     document.getElementById("saveToCustomBtn").onclick = async () => {
       saveModalEl.classList.remove("open");
       if (typeof window.showDirectoryPicker !== "function") {
-        alert("Browser ini tidak mendukung pilih lokasi custom.");
-        return;
+        return alert("Browser ini tidak mendukung pilih lokasi custom.");
       }
       try {
         const parentHandle = await window.showDirectoryPicker({ mode: "readwrite" });
         const targetDir = await parentHandle.getDirectoryHandle(folderWorkspace.name || "playcode_folder", { create: true });
-
         for (const [name, item] of Object.entries(folderWorkspace.files)) {
           const fh = await targetDir.getFileHandle(name, { create: true });
           const writable = await fh.createWritable();
-          if (item.fileObj) {
-            await writable.write(item.fileObj);
-          } else if (item.kind === "dataUrl") {
+          if (item.fileObj) await writable.write(item.fileObj);
+          else if (item.kind === "dataUrl") {
             const resp = await fetch(item.content);
             await writable.write(await resp.blob());
-          } else {
-            await writable.write(item.content || "");
-          }
+          } else await writable.write(item.content || "");
           await writable.close();
         }
         folderWorkspace.handle = targetDir;
@@ -1074,16 +1086,13 @@
           continue;
         }
         if (!imported) {
-          throw new Error(
-            'PLAYCODE_ERR::Line 1: Library is not imported.\nFix: Add "from playcode import engine" as the first code line.\nsyntax: syntax error'
-          );
+          throw new Error('PLAYCODE_ERR::Line 1: Library is not imported.\nFix: Add "from playcode import engine" as the first code line.\nsyntax: syntax error');
         }
         if (line.startsWith("name:")) {
           const [k, v] = line.slice(5).split("=");
           vars[k.trim()] = v.trim().replace(/^"|"$/g, "");
         } else if (line.startsWith("emit ")) {
-          const expr = line.slice(5).trim();
-          out.push(expr.replace(/^"|"$/g, ""));
+          out.push(line.slice(5).trim().replace(/^"|"$/g, ""));
         }
       }
       return out;
@@ -1093,7 +1102,6 @@
       files[activeFile] = editorEl.value;
       saveFiles();
       const content = editorEl.value;
-
       if (typeof window.showSaveFilePicker === "function") {
         try {
           const handle = await window.showSaveFilePicker({
@@ -1110,7 +1118,6 @@
           if (err && err.name === "AbortError") return;
         }
       }
-
       const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -1155,7 +1162,6 @@
       const start = editorEl.selectionStart;
       const end = editorEl.selectionEnd;
       const val = editorEl.value;
-
       if (e.key === "Enter") {
         e.preventDefault();
         const lineStart = val.lastIndexOf("\n", start - 1) + 1;
@@ -1196,6 +1202,7 @@
     document.getElementById("finishBtn").onclick = saveToStorage;
 
     document.getElementById("runBtn").addEventListener("click", () => {
+      syncFolderBridge();
       consoleEl.className = "console";
       consoleEl.textContent = `Menjalankan ${activeFile}...`;
       try {
