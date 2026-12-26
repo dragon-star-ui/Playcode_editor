@@ -63,14 +63,181 @@ class PlayCodeEngine:
         self._execute_block(lines, 0, len(lines), line_offset=1)
         return list(self.outputs)
 
+    def analyze_source(self, source, error_line=None):
+        """Audit seluruh baris kode untuk konteks error, struktur blok, dan typo berulang."""
+        lines = str(source or "").splitlines()
+        findings = []
+        defined_vars = set()
+        imported = False
+        brace_depth = 0
+        open_when_stack = []
+
+        for idx, raw in enumerate(lines, start=1):
+            line = raw.strip()
+            if not line or line.startswith("note:"):
+                continue
+
+            if re.match(r"^(from playcode import engine|import playcode(?:\.engine)?)$", line):
+                imported = True
+                continue
+
+            if not imported and idx == 1:
+                findings.append({
+                    "line": idx,
+                    "kind": "syntax",
+                    "message": "Library is not imported at the top of the file.",
+                    "fix": 'Add "from playcode import engine" as the first code line.',
+                })
+
+            if re.search(r"\bemit\s*:", line):
+                findings.append({
+                    "line": idx,
+                    "kind": "syntax",
+                    "message": 'Unexpected colon after "emit".',
+                    "fix": 'Remove ":" after emit, e.g. emit "Hello".',
+                })
+
+            if re.search(r"\bto\s+tpe\s*=", line):
+                findings.append({
+                    "line": idx,
+                    "kind": "syntax",
+                    "message": 'Typo "tpe=" found in set statement.',
+                    "fix": 'Replace "tpe=" with "type=".',
+                })
+
+            name_match = re.match(r"^name:\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", line)
+            if name_match:
+                defined_vars.add(name_match.group(1))
+
+            set_match = re.match(r"^set:\s*([A-Za-z_][A-Za-z0-9_]*)\s+match\s+to=", line)
+            if set_match:
+                defined_vars.add(set_match.group(1))
+
+            emit_var_match = re.match(r"^emit\s+([A-Za-z_][A-Za-z0-9_]*)$", line)
+            if emit_var_match:
+                v = emit_var_match.group(1)
+                if v not in defined_vars:
+                    findings.append({
+                        "line": idx,
+                        "kind": "definition",
+                        "message": "Variable '%s' is emitted before being defined." % v,
+                        "fix": 'Define "%s" earlier with "name: %s = ...".' % (v, v),
+                    })
+
+            if re.match(r"^when\s+.+\s*\{$", line):
+                open_when_stack.append(idx)
+
+            if re.match(r"^else\s*\{$", line) and brace_depth == 0 and not open_when_stack:
+                findings.append({
+                    "line": idx,
+                    "kind": "syntax",
+                    "message": 'Orphan "else {" without a matching "when ... {" block.',
+                    "fix": 'Place "else {" immediately after a closing "}" of a "when" block.',
+                })
+
+            brace_depth += line.count("{") - line.count("}")
+            if brace_depth < 0:
+                findings.append({
+                    "line": idx,
+                    "kind": "syntax",
+                    "message": 'Extra closing "}" without an opening "{".',
+                    "fix": 'Remove the extra "}" or add its matching "when ... {".',
+                })
+                brace_depth = 0
+            elif brace_depth == 0:
+                open_when_stack.clear()
+
+        if brace_depth > 0:
+            last_open = open_when_stack[-1] if open_when_stack else len(lines)
+            findings.append({
+                "line": last_open,
+                "kind": "syntax",
+                "message": "Unclosed block: missing %d closing '}'." % brace_depth,
+                "fix": 'Add "}" to close the open "when" or "else" block.',
+            })
+
+        error_context = None
+        if error_line is not None:
+            try:
+                target = int(str(error_line).split("-")[0])
+            except ValueError:
+                target = None
+            if target and 1 <= target <= len(lines):
+                start = max(1, target - 1)
+                end = min(len(lines), target + 1)
+                error_context = [
+                    {"line": n, "code": lines[n - 1]}
+                    for n in range(start, end + 1)
+                ]
+
+        return {
+            "imported": imported,
+            "defined_vars": sorted(defined_vars),
+            "error_line": error_line,
+            "error_context": error_context,
+            "findings": findings,
+        }
+
     def _line_label(self, start_line, end_line):
         if end_line is not None and end_line > start_line:
             return "%d-%d" % (start_line, end_line)
         return str(start_line)
 
+    @staticmethod
+    def _opposite_type(current_type):
+        return "num" if current_type == "text" else "text"
+
+    def _diagnose_type_request(self, var_name, requested_type, line_no):
+        if var_name not in self.vars:
+            return PlayCodeError(
+                "Variable '%s' is not defined yet." % var_name,
+                line_no=line_no,
+                fix_hint='Define "%s" first, e.g. name: %s = "halo" or name: %s = 100.'
+                % (var_name, var_name, var_name),
+                error_kind="definition",
+            )
+
+        current_type = self.locked_types.get(var_name, self._detect_type(self.vars[var_name]))
+        target_type = requested_type or self._opposite_type(current_type)
+        suggested_other = self._opposite_type(current_type)
+
+        if requested_type == current_type:
+            msg = "Variable '%s' is already %s, so changing it to %s has no effect." % (
+                var_name,
+                current_type,
+                requested_type,
+            )
+            if current_type == "text":
+                hint = (
+                    'Variable "%s" is already text. If you really want to change its type, '
+                    'switch to %s (e.g. a number) instead of %s.'
+                    % (var_name, suggested_other, requested_type)
+                )
+            else:
+                hint = (
+                    'Variable "%s" is already num. If you really want to change its type, '
+                    'switch to %s (e.g. wrap text in quotes) instead of %s.'
+                    % (var_name, suggested_other, requested_type)
+                )
+            return PlayCodeError(msg, line_no=line_no, fix_hint=hint, error_kind="definition")
+
+        return PlayCodeError(
+            "Cannot change '%s' from %s to %s because its type is locked."
+            % (var_name, current_type, target_type),
+            line_no=line_no,
+            fix_hint='Keep "%s" as %s, or declare a new variable name for %s.'
+            % (var_name, current_type, target_type),
+            error_kind="definition",
+        )
+
     def _smart_fix_for_line(self, raw_line, message, default_hint):
         text = str(raw_line or "").strip()
         msg_low = str(message or "").lower()
+
+        if "already " in msg_low and "changing it to" in msg_low:
+            return default_hint
+        if "type is locked" in msg_low:
+            return default_hint
 
         if re.match(r"^emit\s*:", text):
             fixed = re.sub(r"^emit\s*:\s*", "", text)
@@ -86,22 +253,6 @@ class PlayCodeEngine:
         if "to tpe=" in text or "tpe=" in msg_low:
             return 'Fix typo "tpe=" to "type=" (or use "set: out match to= a + b").'
 
-        if "already locked" in msg_low or "type change" in msg_low:
-            m = re.search(r"\bset:\s*([A-Za-z_][A-Za-z0-9_]*)\s+to\s+type=", text)
-            var_name = m.group(1) if m else "var"
-            locked = self.locked_types.get(var_name, "num")
-            if locked == "num":
-                return 'Remove "set: %s to type=..." and use "name: %s = 150" or "set: next_%s match to= %s + 10".' % (
-                    var_name,
-                    var_name,
-                    var_name,
-                    var_name,
-                )
-            return 'Remove "set: %s to type=..." and update with "name: %s = \\"New text\\"".' % (
-                var_name,
-                var_name,
-            )
-
         return default_hint
 
     def _wrap_error(self, exc, line_label, raw_line=""):
@@ -115,7 +266,7 @@ class PlayCodeEngine:
         i = start
         while i < end:
             line_no = line_offset + i
-            effective_label = block_range_label if block_range_label else str(line_no)
+            effective_label = str(line_no)
             raw = lines[i]
             line = raw.strip()
 
@@ -212,7 +363,7 @@ class PlayCodeEngine:
                 ) if self._source_lines else raw
 
                 try:
-                    cond = self._eval_condition(when_match.group(1).strip(), block_label)
+                    cond = self._eval_condition(when_match.group(1).strip(), effective_label)
                     chosen = if_res.lines if cond else else_lines
                     chosen_offset = (line_offset + i + 1) if cond else (else_start_line + 1)
                     self._execute_block(
@@ -223,7 +374,7 @@ class PlayCodeEngine:
                         block_range_label=block_label,
                     )
                 except PlayCodeError as exc:
-                    raise self._wrap_error(exc, block_label, block_raw) from exc
+                    raise self._wrap_error(exc, exc.line_no or block_label, block_raw) from exc
 
                 i = next_idx
                 continue
@@ -244,70 +395,22 @@ class PlayCodeEngine:
             return "num"
         return "text"
 
-    def _lock_fix_hint(self, var_name, locked_type):
-        if locked_type == "num":
-            return (
-                'Remove "set: %s to type=..." and use "set: next_%s match to= %s + 10" '
-                'for math or "name: %s = 150" to set a new number.'
-                % (var_name, var_name, var_name, var_name)
-            )
-        return (
-            'Remove "set: %s to type=..." and update it with "name: %s = \\"New text\\"".'
-            % (var_name, var_name)
-        )
-
     def _handle_set(self, body, line_no):
         typed_val_match = re.match(
             r'^([A-Za-z_][A-Za-z0-9_]*)\s+to\s+type=\s*(num|text)\("([^"]*)"\)$',
             body,
         )
         if typed_val_match:
-            var_name = typed_val_match.group(1)
-            if var_name not in self.vars:
-                raise PlayCodeError(
-                    "Variable is not defined: %s" % var_name,
-                    line_no=line_no,
-                    fix_hint='Define it first with "name: %s = 100" or "name: %s = \\"text\\"".'
-                    % (var_name, var_name),
-                    error_kind="definition",
-                )
-            locked = self.locked_types.get(var_name, self._detect_type(self.vars[var_name]))
-            raise PlayCodeError(
-                "Variable '%s' is already locked to type %s." % (var_name, locked),
-                line_no=line_no,
-                fix_hint=self._lock_fix_hint(var_name, locked),
-                error_kind="definition",
-            )
+            var_name, requested_type = typed_val_match.group(1), typed_val_match.group(2)
+            raise self._diagnose_type_request(var_name, requested_type, line_no)
 
         type_match = re.match(
             r"^([A-Za-z_][A-Za-z0-9_]*)\s+to\s+type=\s*(num|text)$",
             body,
         )
         if type_match:
-            var_name, target_type = type_match.group(1), type_match.group(2)
-            if var_name not in self.vars:
-                raise PlayCodeError(
-                    "Variable is not defined: %s" % var_name,
-                    line_no=line_no,
-                    fix_hint='Define it first with "name: %s = 100" or "name: %s = \\"text\\"".'
-                    % (var_name, var_name),
-                    error_kind="definition",
-                )
-            locked = self.locked_types.get(var_name, self._detect_type(self.vars[var_name]))
-            if locked == target_type:
-                msg = "Variable '%s' is already locked to type %s." % (var_name, locked)
-            else:
-                msg = "Type change for '%s' from %s to %s is not allowed." % (
-                    var_name,
-                    locked,
-                    target_type,
-                )
-            raise PlayCodeError(
-                msg,
-                line_no=line_no,
-                fix_hint=self._lock_fix_hint(var_name, locked),
-                error_kind="definition",
-            )
+            var_name, requested_type = type_match.group(1), type_match.group(2)
+            raise self._diagnose_type_request(var_name, requested_type, line_no)
 
         math_match = re.match(
             r"^([A-Za-z_][A-Za-z0-9_]*)\s+match\s+to=\s*([A-Za-z_][A-Za-z0-9_]*)\s*([+\-xX*/])\s*(.+)$",
