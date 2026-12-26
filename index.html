@@ -305,7 +305,7 @@
         engine_cls = ns.get("PlayCodeEngine")
         if engine_cls is None:
             raise RuntimeError(
-                "PLAYCODE_ERR::Line 1: PlayCodeEngine not found in engine.py.\nFix: Open engine.py and define class PlayCodeEngine.\nsyntax: syntax error'
+                "PLAYCODE_ERR::Line 1: PlayCodeEngine not found in engine.py.\nFix: Open engine.py and define class PlayCodeEngine.\nsyntax: syntax error"
             )
         window._brythonEngine = engine_cls()
 
@@ -421,7 +421,7 @@
             parts.append("Line %s: %s" % (str(line_no), msg or "Invalid PlayCode statement."))
         elif msg:
             parts.append(msg)
-        parts.append("Fix: %s" % (hint or 'Check the highlighted line, e.g. use "name: hp = 100" or "emit \\"ok\\"" .'))
+        parts.append("Fix: %s" % (hint or 'Check the highlighted line, e.g. use "name: hp = 100" or "emit \\"ok\\"".'))
         if kind == "definition":
             parts.append("syntax: syntax error definition")
         elif kind == "unavailable":
@@ -458,7 +458,6 @@
     window._mountEngineSource = _mount_engine_source
     window._runPlayCodeBrython = run_with_brython
   </script>
-
   <script>
     const BUILD_TAG = "beta2-r4";
     window._playcodeBuild = BUILD_TAG;
