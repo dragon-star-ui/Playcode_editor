@@ -60,6 +60,13 @@
     }
     h1 { margin: 0; font-size: 22px; color: #f8fafc; }
     p { margin: 0; color: #94a3b8; line-height: 1.55; }
+    code {
+      background: #0f172a;
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: #7dd3fc;
+      font-size: 0.92em;
+    }
     .card {
       background: #111827;
       border: 1px solid #1f2937;
@@ -95,47 +102,43 @@
   <main>
     <div>
       <h1>PlayCode Syntax Guide</h1>
-      <p>Examples and rules for <code>PlayCodeEngine</code> (no spaces in variable names; closing <code>}</code> on its own line before <code>else {</code>).</p>
+      <p>Examples and rules matching <code>PlayCodeEngine</code> (variable names use <code>[A-Za-z_][A-Za-z0-9_]*</code>; types are locked on first <code>name:</code> assignment).</p>
     </div>
 
     <div class="card">
       <h2>1. Import &amp; Comments</h2>
-      <p>Start scripts with an engine import. Use <code>note:</code> for comment lines.</p>
+      <p>Start scripts with an engine import before other statements. Use <code>note:</code> for comments.</p>
       <pre>from playcode import engine
 note: Single-line comment
 
-import playcode.engine
-note: Alternative import syntax</pre>
+import playcode
+import playcode.engine</pre>
     </div>
 
     <div class="card">
       <h2>2. Variables (<code>name:</code>)</h2>
-      <p>Declare numbers, text, or reassign variables without spaces in names.</p>
-      <pre>from playcode import engine
-
-name: A = 10
-name: B = 25
-name: status = "ready"
-
-name: A = 40
-name: tag = "SCORE:" + A</pre>
-    </div>
-
-    <div class="card">
-      <h2>3. Typed Set (<code>set: ... to type=</code>)</h2>
-      <p>Using bare <code>set: var to type= num|text</code> on an existing variable triggers a definition error; supply a quoted value in parentheses when setting a typed value.</p>
+      <p>Declare numbers (<code>num</code>) or quoted text (<code>text</code>). First assignment locks the variable's type in <code>locked_types</code>.</p>
       <pre>from playcode import engine
 
 name: hp = 100
-set: hp to type= num("150")
-
 name: label = "LVL_1"
-set: label to type= text("LVL_2")</pre>
+name: hp = 80
+name: tag = "HP:" + hp</pre>
+    </div>
+
+    <div class="card">
+      <h2>3. Type Lock Diagnostics (<code>set: ... to type=</code>)</h2>
+      <p><code>engine.py</code> treats <code>set: var to type= num|text</code> and <code>set: var to type= num("...")|text("...")</code> as type-change diagnostics—both raise a definition error (no-op if same type, locked error if different).</p>
+      <pre>from playcode import engine
+
+name: hp = 100
+set: hp to type= num
+set: hp to type= text("150")</pre>
     </div>
 
     <div class="card">
       <h2>4. Math Operations (<code>set: ... match to=</code>)</h2>
-      <p>Compute values with <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code> (also <code>x</code>, <code>X</code>, <code>×</code>, <code>÷</code>).</p>
+      <p>Compute values from an existing source variable using <code>+</code>, <code>-</code>, <code>*</code>, or <code>/</code> (also <code>x</code>, <code>X</code>, <code>×</code>, <code>÷</code>). Dividing by <code>0</code> raises a definition error.</p>
       <pre>from playcode import engine
 
 name: A = 30
@@ -148,22 +151,14 @@ set: div_ab match to= A / B</pre>
 
     <div class="card">
       <h2>5. Conditionals (<code>when</code> / <code>else</code>)</h2>
-      <p>Use <code>==</code> and <code>!=</code> for both text and numbers; use <code>&gt;=</code>, <code>&lt;=</code>, <code>&gt;</code>, and <code>&lt;</code> for numbers.</p>
+      <p>Use <code>==</code> and <code>!=</code> for text or numbers; use <code>&gt;=</code>, <code>&lt;=</code>, <code>&gt;</code>, and <code>&lt;</code> for numbers. Supports <code>} else {</code> or <code>else {</code> on its own line.</p>
       <pre>from playcode import engine
 
 name: mode = "calm"
 when mode == "calm" {
   emit "SAFE"
-}
-else {
+} else {
   emit "ALERT"
-}
-
-when mode != "error" {
-  emit "RUNNING"
-}
-else {
-  emit "STOPPED"
 }
 
 name: X = 18
@@ -178,7 +173,7 @@ else {
 
     <div class="card">
       <h2>6. Output (<code>emit</code>)</h2>
-      <p>Emit text literals, variables, or combined expressions.</p>
+      <p>Emit quoted strings, variables, or <code>+</code> expressions (do not put a colon after <code>emit</code>).</p>
       <pre>from playcode import engine
 
 name: A = 4
@@ -189,15 +184,15 @@ emit A
 emit "TOTAL=" + total</pre>
     </div>
 
-        <div class="card">
+    <div class="card">
       <h2>7. Error Format</h2>
-      <p>Errors show the line number, a <code>Fix:</code> hint, and either <code>syntax: syntax error</code> or <code>syntax: syntax error definition</code>.</p>
-      <pre>Line 4: Invalid set: format -&gt; set: ...
-Fix: Use 'set: var to type= num|text' or 'set: out match to= a + b'.
-syntax: syntax error
+      <p>Errors include <code>Line</code>, <code>Fix:</code>, and one of <code>syntax: syntax error</code>, <code>syntax: syntax error definition</code>, or <code>syntax: syntax not unavailable</code>.</p>
+      <pre>Line 4: Division by zero.
+Fix: Replace the divisor with a non-zero number, e.g. "set: out match to= hp / 2".
+syntax: syntax error definition
 
-Line 3: Variable 'hp' is already of type num from the start.
-Fix: Use set: hp to type= num("number") to assign a numeric value.
+Line 3: Variable 'hp' is already num, so changing it to num has no effect.
+Fix: Variable "hp" is already num. If you really want to change its type, switch to text instead of num.
 syntax: syntax error definition</pre>
     </div>
   </main>
