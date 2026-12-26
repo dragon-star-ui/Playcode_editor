@@ -104,7 +104,7 @@
       color: #fbbf24;
     }
     .badge.ready { background: #064e3b; color: #6ee7b7; }
-    .badge.fallback { background: #451a03; color: #fdba74; }
+    .badge.error { background: #450a0a; color: #fca5a5; }
     .actions { display: flex; gap: 8px; }
     input, button, textarea { font-family: inherit; }
     button {
@@ -350,10 +350,10 @@
   <div id="loaderOverlay" class="loader-overlay" aria-live="polite">
     <div class="spinner"></div>
     <div id="loaderTitle" class="loader-title">Loading asset...</div>
-    <div id="loaderSub" class="loader-sub">Menyiapkan aset editor dan memuat engine.py</div>
+    <div id="loaderSub" class="loader-sub">Preparing editor assets and connecting to the engine.</div>
     <div id="loaderActions" class="loader-actions">
-      <button id="retryEngineBtn" type="button">Coba lagi</button>
-      <button id="useFallbackBtn" class="secondary" type="button">Mode cadangan</button>
+      <button id="retryEngineBtn" type="button">Retry</button>
+      <button id="closeLoaderBtn" class="secondary" type="button">Dismiss</button>
     </div>
   </div>
 
@@ -465,11 +465,35 @@
             if isinstance(data, dict):
                 for k, v in data.items():
                     if isinstance(v, dict):
-                        ref = v.get("path") or v.get("file") or v.get("name") or ""
+                        ref = v.get("resolved_path") or v.get("path") or v.get("file") or v.get("name") or ""
                     else:
                         ref = str(v or "")
                     if ref:
                         out[str(k)] = str(ref)
+        return out
+
+    def _buttons_snapshot():
+        mgr = getattr(window, "_buttonManager", None)
+        buttons = getattr(mgr, "buttons", None) if mgr is not None else None
+        if not isinstance(buttons, dict):
+            return {}
+        out = {}
+        for name, btn in buttons.items():
+            if not isinstance(btn, dict):
+                continue
+            out[str(name)] = {
+                "x": float(btn.get("x", 0)),
+                "y": float(btn.get("y", 0)),
+                "w": float(btn.get("w", 120)),
+                "h": float(btn.get("h", 40)),
+                "pad_x": float(btn.get("pad_x", 0)),
+                "pad_y": float(btn.get("pad_y", 0)),
+                "fit": str(btn.get("fit", "contain")),
+                "enabled": bool(btn.get("enabled", True)),
+                "skin": str(btn.get("skin", "")),
+                "asset_alias": str(btn.get("asset_alias", "")),
+                "label": str(btn.get("label", name)),
+            }
         return out
 
     def _mount_engine_source(code, asset_code="", button_code=""):
@@ -477,13 +501,13 @@
             engine_cls = _exec_module(code, "playcode_engine_module", "PlayCodeEngine")
         except Exception as e:
             raise RuntimeError(
-                "PLAYCODE_ERR::Line 1: Failed to load engine.py: "
+                "PLAYCODE_ERR::Line 1: Failed to load engine: "
                 + str(e)
-                + '\nFix: Open engine.py and verify PlayCodeEngine has valid Python syntax.\nsyntax: syntax error'
+                + '\nFix: Check PlayCodeEngine syntax in the engine module.\nsyntax: syntax error'
             ) from e
         if engine_cls is None:
             raise RuntimeError(
-                "PLAYCODE_ERR::Line 1: PlayCodeEngine not found in engine.py.\nFix: Open engine.py and define class PlayCodeEngine.\nsyntax: syntax error"
+                "PLAYCODE_ERR::Line 1: PlayCodeEngine not found in engine.\nFix: Define class PlayCodeEngine in the engine module.\nsyntax: syntax error"
             )
 
         window._assetCode = asset_code or ""
@@ -552,7 +576,8 @@
     def _render_buttons_preview():
         reg = _folder_registry()
         aliases = _collect_asset_aliases()
-        window._drawPreviewWithAssets(reg, aliases)
+        snap = _buttons_snapshot()
+        window._drawPreviewWithAssets(reg, aliases, snap)
 
     def _smart_fix_for_line(source, line_label, raw_msg, default_hint):
         lines = str(source or "").splitlines()
@@ -680,7 +705,7 @@
         eng = getattr(window, "_brythonEngine", None)
         if eng is None:
             raise RuntimeError(
-                'PLAYCODE_ERR::Line 1: Editor engine is not ready yet.\nFix: Wait for "The editor engine is ready" and click Run again.\nsyntax: syntax error'
+                'PLAYCODE_ERR::Line 1: Engine is not connected.\nFix: Sorry for the inconvenience; the engine cannot be used right now.\nsyntax: syntax not unavailable'
             )
         try:
             res = list(eng.run_source(source))
@@ -741,7 +766,7 @@
     window.PC_FOLDER_NAME = "";
     window.PC_FOLDER_FILES = {};
 
-    let brythonReady = false;
+    let engineReady = false;
     let engineRetryCount = 0;
     const MAX_ENGINE_RETRIES = 12;
 
@@ -750,7 +775,7 @@
     const loaderSubEl = document.getElementById("loaderSub");
     const loaderActionsEl = document.getElementById("loaderActions");
     const retryEngineBtn = document.getElementById("retryEngineBtn");
-    const useFallbackBtn = document.getElementById("useFallbackBtn");
+    const closeLoaderBtn = document.getElementById("closeLoaderBtn");
     const badgeEl = document.getElementById("runtimeBadge");
     const fileListEl = document.getElementById("fileList");
     const activeNameEl = document.getElementById("activeName");
@@ -803,12 +828,12 @@
       if (typeof reg[ref] === "string" && reg[ref].startsWith("data:image/")) return reg[ref];
       const base = String(mapped).split("/").pop();
       for (const [k, v] of Object.entries(reg)) {
-        if ((k === mapped || k.endsWith("/" + base)) && String(v).startsWith("data:image/")) return v;
+        if ((k === mapped || String(k).endsWith("/" + base)) && String(v).startsWith("data:image/")) return v;
       }
       return "";
     }
 
-    window._drawPreviewWithAssets = function (regObj, aliasObj) {
+    window._drawPreviewWithAssets = function (regObj, aliasObj, snapObj) {
       const ctx = previewCanvasEl.getContext("2d");
       const w = previewCanvasEl.width;
       const h = previewCanvasEl.height;
@@ -816,8 +841,9 @@
 
       const reg = regObj || {};
       const aliases = aliasObj || {};
-      const btnMgr = window._buttonManager;
-      const buttons = (btnMgr && btnMgr.buttons) ? btnMgr.buttons : {};
+      const buttons = (snapObj && Object.keys(snapObj).length)
+        ? snapObj
+        : ((window._buttonManager && window._buttonManager.buttons) || {});
 
       for (const [name, btn] of Object.entries(buttons)) {
         if (btn && btn.enabled === false) continue;
@@ -942,13 +968,31 @@
       setTimeout(() => overlayEl.classList.add("done"), 300);
     }
 
+    function reportEngineUnavailable(reasonText) {
+      engineReady = false;
+      badgeEl.textContent = "ENGINE UNAVAILABLE";
+      badgeEl.className = "badge error";
+      loaderTitleEl.textContent = "Engine connection failed";
+      loaderSubEl.textContent = "Sorry for the error — the engine could not connect and cannot be used right now.";
+      loaderActionsEl.classList.add("show");
+      consoleEl.className = "console err";
+      consoleEl.textContent =
+        `Maaf, terjadi kesalahan saat menghubungkan engine (${reasonText}).\n` +
+        `Konfirmasi: engine tidak bisa dipakai untuk saat ini.\n` +
+        `syntax: syntax not unavailable`;
+    }
+
     window._onBrythonReady = function (engineLoaded, message) {
-      brythonReady = engineLoaded;
-      badgeEl.textContent = engineLoaded ? "The editor engine is ready" : "JS FALLBACK";
-      badgeEl.className = "badge " + (engineLoaded ? "ready" : "fallback");
+      if (!engineLoaded) {
+        reportEngineUnavailable(message || "unavailable");
+        return;
+      }
+      engineReady = true;
+      badgeEl.textContent = "The editor engine is ready";
+      badgeEl.className = "badge ready";
       consoleEl.className = "console ok";
       consoleEl.textContent = `${message} [${BUILD_TAG}] Klik Finish untuk menyimpan file.`;
-      hideLoader(engineLoaded ? "The editor engine is ready" : "Mode Cadangan Aktif", message);
+      hideLoader("The editor engine is ready", message);
     };
 
     function fetchOptionalText(fileName) {
@@ -970,13 +1014,11 @@
         engineRetryCount += 1;
         if (engineRetryCount <= MAX_ENGINE_RETRIES) {
           loaderTitleEl.textContent = "Loading asset...";
-          loaderSubEl.textContent = `Menyiapkan aset editor... (${engineRetryCount}/${MAX_ENGINE_RETRIES})`;
+          loaderSubEl.textContent = `Connecting to the engine... (${engineRetryCount}/${MAX_ENGINE_RETRIES})`;
           setTimeout(() => fetchEngineViaXHR(false), 700);
           return;
         }
-        loaderTitleEl.textContent = "Gagal memuat aset";
-        loaderSubEl.textContent = "Aset editor belum siap. Coba muat ulang atau masuk mode cadangan.";
-        loaderActionsEl.classList.add("show");
+        reportEngineUnavailable("timeout");
         return;
       }
       const url = "./engine.py?v=" + Date.now() + "&b=" + BUILD_TAG;
@@ -989,7 +1031,7 @@
         fetchOptionalText("button.py"),
       ])
         .then(([code, assetCode, buttonCode]) => {
-          if (!code || !code.trim()) throw new Error("engine.py kosong.");
+          if (!code || !code.trim()) throw new Error("empty engine");
           window._mountEngineSource(code, assetCode, buttonCode);
           window._onBrythonReady(true, "The editor engine is ready.");
         })
@@ -997,18 +1039,16 @@
           engineRetryCount += 1;
           if (engineRetryCount <= MAX_ENGINE_RETRIES) {
             loaderTitleEl.textContent = "Loading asset...";
-            loaderSubEl.textContent = `Memuat ulang engine.py (${err.message})... (${engineRetryCount}/${MAX_ENGINE_RETRIES})`;
+            loaderSubEl.textContent = `Retrying engine connection (${err.message})... (${engineRetryCount}/${MAX_ENGINE_RETRIES})`;
             setTimeout(() => fetchEngineViaXHR(false), 900);
             return;
           }
-          loaderTitleEl.textContent = "Gagal memuat engine.py";
-          loaderSubEl.textContent = `${err.message}. Pilih Coba lagi atau Mode cadangan.`;
-          loaderActionsEl.classList.add("show");
+          reportEngineUnavailable(err.message);
         });
     }
 
     retryEngineBtn.addEventListener("click", () => fetchEngineViaXHR(true));
-    useFallbackBtn.addEventListener("click", () => window._onBrythonReady(false, "Memakai runner lokal."));
+    closeLoaderBtn.addEventListener("click", () => overlayEl.classList.add("done"));
 
     function toPlayCodeName(raw) {
       const cleaned = (raw || "").trim().replace(/[\\/]/g, "").replace(/\.[^.]+$/, "");
@@ -1355,31 +1395,6 @@
       }
     };
 
-    function runFallbackJS(source) {
-      const lines = source.split(/\r?\n/);
-      const vars = {};
-      const out = [];
-      let imported = false;
-      for (const raw of lines) {
-        const line = raw.trim();
-        if (!line || line.startsWith("note:")) continue;
-        if (/^(from playcode import engine|import playcode(\.engine)?)$/.test(line)) {
-          imported = true;
-          continue;
-        }
-        if (!imported) {
-          throw new Error('PLAYCODE_ERR::Line 1: Library is not imported.\nFix: Add "from playcode import engine" as the first code line.\nsyntax: syntax error');
-        }
-        if (line.startsWith("name:")) {
-          const [k, v] = line.slice(5).split("=");
-          vars[k.trim()] = v.trim().replace(/^"|"$/g, "");
-        } else if (line.startsWith("emit ")) {
-          out.push(line.slice(5).trim().replace(/^"|"$/g, ""));
-        }
-      }
-      return out;
-    }
-
     async function saveToStorage() {
       files[activeFile] = editorEl.value;
       saveFiles();
@@ -1484,13 +1499,15 @@
     document.getElementById("finishBtn").onclick = saveToStorage;
 
     document.getElementById("runBtn").addEventListener("click", () => {
+      if (!engineReady || typeof window._runPlayCodeBrython !== "function") {
+        reportEngineUnavailable("not connected");
+        return;
+      }
       syncFolderBridge();
       consoleEl.className = "console";
       consoleEl.textContent = `Menjalankan ${activeFile}...`;
       try {
-        const rawRes = brythonReady && typeof window._runPlayCodeBrython === "function"
-          ? window._runPlayCodeBrython(editorEl.value)
-          : runFallbackJS(editorEl.value);
+        const rawRes = window._runPlayCodeBrython(editorEl.value);
         const res = Array.from(rawRes || []);
         consoleEl.className = "console";
         consoleEl.textContent = res.join("\n") + `\n\n[${activeFile} selesai — ${res.length} output]`;
