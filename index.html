@@ -85,7 +85,6 @@
     .loader-sub { font-size: 13px; color: #94a3b8; max-width: 340px; }
     .loader-actions { display: none; gap: 8px; margin-top: 4px; }
     .loader-actions.show { display: flex; }
-
     header {
       display: flex;
       justify-content: space-between;
@@ -120,6 +119,16 @@
     }
     button.finish { background: #059669; }
     button.secondary { background: #334155; }
+    .mode-pill {
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      background: #1e293b;
+      color: #38bdf8;
+      border: 1px solid #334155;
+    }
+
     .workspace {
       flex: 1;
       display: grid;
@@ -175,6 +184,7 @@
       display: flex;
       gap: 8px;
       align-items: center;
+      flex-wrap: wrap;
       padding: 8px 12px;
       background: #111827;
       border-bottom: 1px solid #1f2937;
@@ -222,6 +232,54 @@
       tab-size: 2;
     }
 
+    .simple-drawer {
+      display: none;
+      border-top: 1px solid #1f2937;
+      background: #091020;
+      padding: 10px 12px;
+    }
+    .simple-drawer.open { display: block; }
+    .block-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .block-btn {
+      background: #111827;
+      border: 1px solid #334155;
+      color: #e2e8f0;
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .block-btn.container-block { border-color: #38bdf8; color: #bae6fd; }
+
+    .subpicker-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background: rgba(2, 6, 23, 0.8);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .subpicker-modal.open { display: flex; }
+    .subpicker-card {
+      width: 100%;
+      max-width: 340px;
+      background: #111827;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
     .preview-bar {
       border-top: 1px solid #1f2937;
       background: #0b1120;
@@ -244,6 +302,8 @@
       border: 1px solid #1e293b;
       border-radius: 6px;
       cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
     }
 
     .folder-panel {
@@ -357,7 +417,6 @@
       <button id="closeLoaderBtn" class="secondary" type="button">Dismiss</button>
     </div>
   </div>
-
   <header>
     <div class="brand">
       <span>PlayCode IDE</span>
@@ -381,12 +440,21 @@
     <section class="main">
       <div class="toolbar">
         <strong id="activeName">main.playcode</strong>
+        <button id="modeToggleBtn" class="mode-pill" type="button">Mode: Pro</button>
+        <button id="hamburgerBtn" class="secondary" type="button" style="display:none;" aria-label="Buka menu blok">☰</button>
         <button id="renameBtn" class="secondary" type="button">Rename</button>
       </div>
       <div class="editor-wrap">
         <div id="lineNumbers" class="line-numbers" aria-hidden="true">1</div>
         <textarea id="editor" placeholder="Tulis kode PlayCode di sini... (awali dengan: from playcode import engine)"></textarea>
       </div>
+      <section id="simpleDrawer" class="simple-drawer" aria-label="Simple Blocks">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <strong style="font-size:12px;color:#38bdf8;">Simple Blocks (tap = sisip · double-tap kontainer = isi dalam)</strong>
+          <button id="closeDrawerBtn" class="secondary" type="button">Tutup</button>
+        </div>
+        <div id="simpleBlockGrid" class="block-grid"></div>
+      </section>
       <div class="preview-bar">
         <div class="preview-label">Preview</div>
         <canvas id="previewCanvas" width="420" height="180"></canvas>
@@ -426,6 +494,14 @@
     </section>
   </div>
 
+  <div id="subpickerModal" class="subpicker-modal" role="dialog" aria-modal="true">
+    <div class="subpicker-card">
+      <strong id="subpickerTitle">Pilih isi blok</strong>
+      <div id="subpickerOptions" class="block-grid"></div>
+      <button id="closeSubpickerBtn" class="secondary" type="button">Batal</button>
+    </div>
+  </div>
+
   <div id="saveModal" class="save-modal" role="dialog" aria-modal="true">
     <div class="save-card">
       <h3>Simpan folder ke HP</h3>
@@ -436,9 +512,9 @@
       <button id="closeSaveModalBtn" class="secondary" type="button">Batal</button>
     </div>
   </div>
+
   <script src="https://cdn.jsdelivr.net/npm/brython@3.11.1/brython.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/brython@3.11.1/brython_stdlib.js"></script>
-
   <script type="text/python">
     import inspect
     import re
@@ -929,16 +1005,16 @@
       const px = (e.clientX - rect.left) * (previewCanvasEl.width / rect.width);
       const py = (e.clientY - rect.top) * (previewCanvasEl.height / rect.height);
       const hits = window._previewHitboxes || [];
-      for (let i = hits.length - 1; i >= 0; i--) {
-        const b = hits[i];
-        if (px >= b.x && px <= b.x + b.bw && py >= b.cy && py <= b.cy + b.bh) {
-          if (typeof window._runButtonClick === "function") {
-            const out = Array.from(window._runButtonClick(b.name) || []);
-            consoleEl.className = "console ok";
-            consoleEl.textContent = out.length ? out.join("\n") : `[${b.name} diklik]`;
-          }
-          break;
-        }
+      const hit = [...hits].reverse().find(
+        (b) => px >= b.x && px <= b.x + b.bw && py >= b.cy && py <= b.cy + b.bh
+      );
+      if (!hit) return;
+
+      if (typeof window._runButtonClick === "function") {
+        const out = Array.from(window._runButtonClick(hit.name) || []);
+        consoleEl.className = "console ok";
+        consoleEl.textContent = out.length ? out.join("\n") : `[${hit.name} diklik — 0 output]`;
+        consoleEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
     });
 
@@ -1201,6 +1277,166 @@
     }
   </script>
   <script>
+    const modeToggleBtn = document.getElementById("modeToggleBtn");
+    const hamburgerBtn = document.getElementById("hamburgerBtn");
+    const simpleDrawerEl = document.getElementById("simpleDrawer");
+    const simpleBlockGridEl = document.getElementById("simpleBlockGrid");
+    const subpickerModalEl = document.getElementById("subpickerModal");
+    const subpickerTitleEl = document.getElementById("subpickerTitle");
+    const subpickerOptionsEl = document.getElementById("subpickerOptions");
+
+    let editorMode = "pro";
+
+    const SIMPLE_BLOCKS = [
+      {
+        id: "button_asset",
+        label: "Button + Asset",
+        container: true,
+        needsEngine: true,
+        lines: [
+          'load "" as ',
+          "class Btn : button {",
+          "  x: 0",
+          "  y: 0",
+          "  w: 120",
+          "  h: 40",
+          '  skin: ""',
+          "  on_click {",
+          "  }",
+          "}"
+        ]
+      },
+      { id: "when", label: "when", container: true, needsEngine: false, lines: ["when  {", "  }", "else {", "  }"] },
+      { id: "emit", label: "emit", container: false, needsEngine: false, lines: ['emit ""'] },
+      { id: "math", label: "math", container: false, needsEngine: false, lines: ["set: x match to= x + 1"] }
+    ];
+
+    const SUB_ITEMS = [
+      { label: "emit", lines: ['  emit ""'] },
+      { label: "math (+)", lines: ["  set: x match to= x + 1"] },
+      { label: "math (-)", lines: ["  set: x match to= x - 1"] }
+    ];
+
+    function setEditorMode(nextMode) {
+      editorMode = nextMode === "simple" ? "simple" : "pro";
+      const isSimple = editorMode === "simple";
+      modeToggleBtn.textContent = isSimple ? "Mode: Simple" : "Mode: Pro";
+      hamburgerBtn.style.display = isSimple ? "inline-block" : "none";
+      if (!isSimple) simpleDrawerEl.classList.remove("open");
+    }
+
+    function ensureEngineImport(lines) {
+      const hasImport = lines.some((ln) => /^\s*(from playcode import engine|import playcode(\.engine)?)\s*$/.test(ln));
+      if (hasImport) return false;
+      lines.unshift("from playcode import engine");
+      if (lines[1] !== "") lines.splice(1, 0, "");
+      return true;
+    }
+
+    function insertSnippetAtLine(snippetLines, needsEngine = false) {
+      const lines = editorEl.value ? editorEl.value.split(/\r?\n/) : [];
+      const addedHeader = needsEngine ? ensureEngineImport(lines) : false;
+      const defaultLine = Math.max(1, lines.length + 1);
+      const rawLine = prompt(`Masukkan nomor baris (geser baris >= target ke bawah, default ${defaultLine}):`, String(defaultLine));
+      if (rawLine === null) return;
+      const target = Math.max(1, parseInt(rawLine, 10) || defaultLine);
+      const idx = Math.max(0, Math.min(lines.length, target - 1));
+      lines.splice(idx, 0, ...snippetLines);
+      editorEl.value = lines.join("\n");
+      files[activeFile] = editorEl.value;
+      saveFiles();
+      updateLineNumbers();
+      if (addedHeader) {
+        consoleEl.className = "console ok";
+        consoleEl.textContent = "from playcode import engine ditambahkan di atas secara otomatis.";
+      }
+    }
+
+    function openSubpicker(block) {
+      subpickerTitleEl.textContent = `Isi di dalam ${block.label}`;
+      subpickerOptionsEl.innerHTML = "";
+      for (const item of SUB_ITEMS) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "block-btn";
+        btn.textContent = item.label;
+        btn.onclick = () => {
+          subpickerModalEl.classList.remove("open");
+          const wrapped = [...block.lines.slice(0, -1), ...item.lines, block.lines[block.lines.length - 1]];
+          insertSnippetAtLine(wrapped, block.needsEngine);
+        };
+        subpickerOptionsEl.appendChild(btn);
+      }
+      subpickerModalEl.classList.add("open");
+    }
+
+    function renderSimpleBlocks() {
+      simpleBlockGridEl.innerHTML = "";
+      for (const blk of SIMPLE_BLOCKS) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "block-btn" + (blk.container ? " container-block" : "");
+        btn.textContent = blk.label;
+
+        let lastTap = 0;
+        let pressTimer = null;
+        let handledGesture = false;
+
+        btn.addEventListener("dblclick", (e) => {
+          if (!blk.container) return;
+          e.preventDefault();
+          handledGesture = true;
+          openSubpicker(blk);
+        });
+
+        btn.addEventListener("touchstart", () => {
+          if (!blk.container) return;
+          handledGesture = false;
+          pressTimer = setTimeout(() => {
+            handledGesture = true;
+            openSubpicker(blk);
+          }, 550);
+        }, { passive: true });
+
+        btn.addEventListener("touchend", (e) => {
+          clearTimeout(pressTimer);
+          if (!blk.container) return;
+          const now = Date.now();
+          if (now - lastTap < 320) {
+            e.preventDefault();
+            handledGesture = true;
+            lastTap = 0;
+            openSubpicker(blk);
+          } else {
+            lastTap = now;
+          }
+        });
+
+        btn.onclick = () => {
+          if (handledGesture) {
+            handledGesture = false;
+            return;
+          }
+          insertSnippetAtLine(blk.lines, blk.needsEngine);
+        };
+
+        simpleBlockGridEl.appendChild(btn);
+      }
+    }
+
+    modeToggleBtn.addEventListener("click", () => {
+      setEditorMode(editorMode === "pro" ? "simple" : "pro");
+    });
+    hamburgerBtn.addEventListener("click", () => {
+      simpleDrawerEl.classList.toggle("open");
+    });
+    document.getElementById("closeDrawerBtn").addEventListener("click", () => {
+      simpleDrawerEl.classList.remove("open");
+    });
+    document.getElementById("closeSubpickerBtn").addEventListener("click", () => {
+      subpickerModalEl.classList.remove("open");
+    });
+
     document.getElementById("toggleFolderViewBtn").onclick = () => {
       folderWorkspace.collapsed = !folderWorkspace.collapsed;
       renderFolderWorkspace();
@@ -1318,7 +1554,6 @@
         consoleEl.textContent = `Upload selesai ke folder "${activeName}". Klik Save untuk menyimpan.`;
       }
     });
-
     document.getElementById("saveFolderBtn").onclick = () => {
       const activeName = folderWorkspace.activeTab || folderWorkspace.name;
       if (!activeName) return alert("Belum ada folder untuk disimpan.");
@@ -1560,6 +1795,8 @@
       setTimeout(() => fetchEngineViaXHR(false), 400);
     });
 
+    setEditorMode("pro");
+    renderSimpleBlocks();
     renderFiles();
     renderFolderWorkspace();
     syncEditor();
