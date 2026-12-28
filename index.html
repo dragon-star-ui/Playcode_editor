@@ -401,7 +401,7 @@
   </style>
 </head>
 <body>
-  <div class="version-banner">web version beta 2 · beta2-r4</div>
+  <div class="version-banner">web version beta 2 · beta2-r5</div>
   <nav class="top-nav" aria-label="Primary">
     <a class="nav-link active" href="./index.html">Editor</a>
     <a class="nav-link" href="./info_syntax.html">Syntax</a>
@@ -427,7 +427,6 @@
       <button id="runBtn" type="button">Run</button>
     </div>
   </header>
-
   <div class="workspace">
     <aside class="sidebar">
       <div class="sidebar-top">
@@ -512,7 +511,6 @@
       <button id="closeSaveModalBtn" class="secondary" type="button">Batal</button>
     </div>
   </div>
-
   <script src="https://cdn.jsdelivr.net/npm/brython@3.11.1/brython.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/brython@3.11.1/brython_stdlib.js"></script>
   <script type="text/python">
@@ -531,6 +529,17 @@
         if not raw:
             return {}
         return {str(k): str(raw[k]) for k in raw}
+
+    def _workspace_registry():
+        raw = getattr(window, "PC_WORKSPACE_FILES", None)
+        if not raw:
+            return {}
+        return {str(k): str(raw[k]) for k in raw}
+
+    def _on_coreswap_payload(payload):
+        cb = getattr(window, "_coreSwapRequest", None)
+        if callable(cb):
+            cb(payload)
 
     def _collect_asset_aliases():
         out = {}
@@ -588,13 +597,22 @@
             return []
         prev_out = list(eng.outputs)
         eng.outputs = []
+        prev_in_click = getattr(eng, "_in_on_click", False)
+        eng._in_on_click = True
         try:
             eng._execute_block(lines, 0, len(lines), line_offset=1)
-            return list(eng.outputs)
+            out_lines = list(eng.outputs)
+            for ev in list(getattr(eng, "events", []) or []):
+                if isinstance(ev, dict) and ev.get("type") == "coreswap":
+                    swap_payload = dict(ev.get("swap") or {})
+                    swap_payload["in_on_click"] = True
+                    _on_coreswap_payload(swap_payload)
+            return out_lines
         finally:
+            eng._in_on_click = prev_in_click
             eng.outputs = prev_out
 
-    def _mount_engine_source(code, asset_code="", button_code=""):
+    def _mount_engine_source(code, asset_code="", button_code="", coreswap_code=""):
         try:
             engine_cls = _exec_module(code, "playcode_engine_module", "PlayCodeEngine")
         except Exception as e:
@@ -610,11 +628,14 @@
 
         window._assetCode = asset_code or ""
         window._buttonCode = button_code or ""
+        window._coreswapCode = coreswap_code or ""
         window._engineCls = engine_cls
 
         asset_mgr = None
         btn_mgr = None
+        cs_mgr = None
         reg = _folder_registry()
+        ws = _workspace_registry()
         root = str(getattr(window, "PC_FOLDER_NAME", "") or "main")
 
         if asset_code:
@@ -631,24 +652,42 @@
                     btn_mgr = btn_cls()
             except Exception:
                 btn_mgr = None
+        if coreswap_code:
+            try:
+                cs_cls = _exec_module(coreswap_code, "playcode_coreswap_module", "CoreSwapManager")
+                if cs_cls is not None:
+                    cs_mgr = cs_cls(workspace_files=ws, folder_files=reg, on_swap=_on_coreswap_payload)
+            except Exception:
+                cs_mgr = None
 
         window._assetManager = asset_mgr
         window._buttonManager = btn_mgr
+        window._coreswapManager = cs_mgr
 
         try:
             sig = inspect.signature(engine_cls.__init__)
             params = sig.parameters
-            if "asset_manager" in params and "button_manager" in params:
-                window._brythonEngine = engine_cls(asset_manager=asset_mgr, button_manager=btn_mgr)
-            else:
-                window._brythonEngine = engine_cls()
+            kwargs = {}
+            if "asset_manager" in params:
+                kwargs["asset_manager"] = asset_mgr
+            if "button_manager" in params:
+                kwargs["button_manager"] = btn_mgr
+            if "coreswap_manager" in params:
+                kwargs["coreswap_manager"] = cs_mgr
+            window._brythonEngine = engine_cls(**kwargs)
         except Exception:
             window._brythonEngine = engine_cls()
 
+        eng = getattr(window, "_brythonEngine", None)
+        if eng is not None and hasattr(eng, "sync_coreswap_files"):
+            eng.sync_coreswap_files(workspace_files=ws, folder_files=reg, on_swap=_on_coreswap_payload)
+
     def _sync_folder_managers():
         reg = _folder_registry()
+        ws = _workspace_registry()
         root = str(getattr(window, "PC_FOLDER_NAME", "") or "main")
         asset_code = str(getattr(window, "_assetCode", "") or "")
+        coreswap_code = str(getattr(window, "_coreswapCode", "") or "")
         engine_cls = getattr(window, "_engineCls", None)
         btn_mgr = getattr(window, "_buttonManager", None)
 
@@ -661,16 +700,40 @@
             except Exception:
                 asset_mgr = getattr(window, "_assetManager", None)
 
+        cs_mgr = getattr(window, "_coreswapManager", None)
+        if cs_mgr is None and coreswap_code:
+            try:
+                cs_cls = _exec_module(coreswap_code, "playcode_coreswap_module", "CoreSwapManager")
+                if cs_cls is not None:
+                    cs_mgr = cs_cls(workspace_files=ws, folder_files=reg, on_swap=_on_coreswap_payload)
+            except Exception:
+                cs_mgr = None
+        if cs_mgr is not None:
+            cs_mgr.sync(workspace_files=ws, folder_files=reg)
+            cs_mgr.on_swap = _on_coreswap_payload
+
         window._assetManager = asset_mgr
-        if engine_cls is not None:
+        window._coreswapManager = cs_mgr
+        eng = getattr(window, "_brythonEngine", None)
+        if engine_cls is not None and eng is None:
             try:
                 sig = inspect.signature(engine_cls.__init__)
                 params = sig.parameters
-                if "asset_manager" in params and "button_manager" in params:
-                    window._brythonEngine = engine_cls(asset_manager=asset_mgr, button_manager=btn_mgr)
+                kwargs = {}
+                if "asset_manager" in params:
+                    kwargs["asset_manager"] = asset_mgr
+                if "button_manager" in params:
+                    kwargs["button_manager"] = btn_mgr
+                if "coreswap_manager" in params:
+                    kwargs["coreswap_manager"] = cs_mgr
+                eng = engine_cls(**kwargs)
+                window._brythonEngine = eng
             except Exception:
                 pass
-
+        if eng is not None:
+            eng.asset_manager = asset_mgr
+            if hasattr(eng, "sync_coreswap_files"):
+                eng.sync_coreswap_files(workspace_files=ws, folder_files=reg, on_swap=_on_coreswap_payload)
     def _render_buttons_preview():
         reg = _folder_registry()
         aliases = _collect_asset_aliases()
@@ -831,7 +894,7 @@
     window._runButtonClick = run_button_click
   </script>
   <script>
-    const BUILD_TAG = "beta2-r4";
+    const BUILD_TAG = "beta2-r5";
     window._playcodeBuild = BUILD_TAG;
 
     const STORAGE_KEY = "playcode_ide_files_brython_v1";
@@ -848,7 +911,6 @@
       activeTab: "",
       createdBySite: {}
     };
-
     const folderWorkspace = {
       name: savedMeta.activeTab || "",
       activeTab: savedMeta.activeTab || "",
@@ -864,6 +926,7 @@
 
     window.PC_FOLDER_NAME = "";
     window.PC_FOLDER_FILES = {};
+    window.PC_WORKSPACE_FILES = { ...files };
     window._previewHitboxes = [];
 
     let engineReady = false;
@@ -919,7 +982,32 @@
       const mapped = {};
       for (const [k, item] of Object.entries(current)) mapped[k] = item.content || "";
       window.PC_FOLDER_FILES = mapped;
+      window.PC_WORKSPACE_FILES = { ...files };
     }
+
+    window._coreSwapRequest = function (payload) {
+      if (!payload || !payload.target) return;
+      const target = String(payload.target);
+      const content = String(payload.content ?? "");
+
+      const applySwap = () => {
+        files[activeFile] = editorEl.value;
+        saveFiles();
+        activeFile = target;
+        files[activeFile] = content;
+        saveFiles();
+        renderFiles();
+        syncEditor();
+        consoleEl.className = "console ok";
+        consoleEl.textContent = `CoreSwap (${payload.source || "workspace"}): dibuka ${target}`;
+      };
+
+      if (payload.in_on_click) {
+        setTimeout(applySwap, 0);
+      } else {
+        applySwap();
+      }
+    };
 
     function resolveAssetDataUrl(ref, reg, aliases) {
       if (!ref) return "";
@@ -1010,6 +1098,7 @@
       );
       if (!hit) return;
 
+      syncFolderBridge();
       if (typeof window._runButtonClick === "function") {
         const out = Array.from(window._runButtonClick(hit.name) || []);
         consoleEl.className = "console ok";
@@ -1131,6 +1220,7 @@
         reportEngineUnavailable("timeout");
         return;
       }
+      syncFolderBridge();
       const url = "./engine.py?v=" + Date.now() + "&b=" + BUILD_TAG;
       Promise.all([
         fetch(url, { cache: "no-store" }).then((res) => {
@@ -1139,10 +1229,11 @@
         }),
         fetchOptionalText("asset.py"),
         fetchOptionalText("button.py"),
+        fetchOptionalText("coreswap.py"),
       ])
-        .then(([code, assetCode, buttonCode]) => {
+        .then(([code, assetCode, buttonCode, coreswapCode]) => {
           if (!code || !code.trim()) throw new Error("empty engine");
-          window._mountEngineSource(code, assetCode, buttonCode);
+          window._mountEngineSource(code, assetCode, buttonCode, coreswapCode);
           window._onBrythonReady(true, "The editor engine is ready.");
         })
         .catch((err) => {
@@ -1167,6 +1258,7 @@
 
     function saveFiles() {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(files));
+      window.PC_WORKSPACE_FILES = { ...files };
     }
 
     function renderFiles() {
@@ -1554,6 +1646,8 @@
         consoleEl.textContent = `Upload selesai ke folder "${activeName}". Klik Save untuk menyimpan.`;
       }
     });
+  </script>
+  <script>
     document.getElementById("saveFolderBtn").onclick = () => {
       const activeName = folderWorkspace.activeTab || folderWorkspace.name;
       if (!activeName) return alert("Belum ada folder untuk disimpan.");
@@ -1624,7 +1718,6 @@
         a.remove();
         if (a.href.startsWith("blob:")) URL.revokeObjectURL(a.href);
       }
-      folderWorkspace.dirtyFiles[folderName] = {};
       consoleEl.className = "console ok";
       consoleEl.textContent = `Folder "${folderName}" dikirim ke Download.`;
     };
@@ -1773,13 +1866,16 @@
         return;
       }
       syncFolderBridge();
+      const prevActive = activeFile;
       consoleEl.className = "console";
       consoleEl.textContent = `Menjalankan ${activeFile}...`;
       try {
         const rawRes = window._runPlayCodeBrython(editorEl.value);
         const res = Array.from(rawRes || []);
-        consoleEl.className = "console";
-        consoleEl.textContent = res.join("\n") + `\n\n[${activeFile} selesai — ${res.length} output]`;
+        if (activeFile === prevActive) {
+          consoleEl.className = "console";
+          consoleEl.textContent = res.join("\n") + `\n\n[${activeFile} selesai — ${res.length} output]`;
+        }
       } catch (err) {
         consoleEl.className = "console err";
         consoleEl.textContent = "Error:\n" + formatErr(err);
