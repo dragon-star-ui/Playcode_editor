@@ -1,5 +1,11 @@
 import re
 
+try:
+    from coreswap import CoreSwapManager, CoreSwapError
+except ImportError:
+    CoreSwapManager = None
+    CoreSwapError = Exception
+
 
 class PlayCodeError(Exception):
     """Custom error for PlayCode syntax, definition, or availability checks."""
@@ -45,7 +51,7 @@ class _BlockResult:
 class PlayCodeEngine:
     """Brython-compatible PlayCode engine with class & UI module hooks."""
 
-    def __init__(self, asset_manager=None, button_manager=None):
+    def __init__(self, asset_manager=None, button_manager=None, coreswap_manager=None):
         self.vars = {}
         self.locked_types = {}
         self.outputs = []
@@ -56,8 +62,20 @@ class PlayCodeEngine:
         self.button_imported = False
         self.asset_manager = asset_manager
         self.button_manager = button_manager
+        self.coreswap_manager = coreswap_manager if coreswap_manager is not None else (
+            CoreSwapManager() if CoreSwapManager else None
+        )
+        self._in_on_click = False
         self._source_lines = []
         self._block_spans = []
+
+    def sync_coreswap_files(self, workspace_files=None, folder_files=None, on_swap=None):
+        if self.coreswap_manager is None and CoreSwapManager is not None:
+            self.coreswap_manager = CoreSwapManager(on_swap=on_swap)
+        if self.coreswap_manager is not None:
+            if on_swap is not None:
+                self.coreswap_manager.on_swap = on_swap
+            self.coreswap_manager.sync(workspace_files=workspace_files, folder_files=folder_files)
 
     def run_source(self, source):
         self.vars = {}
@@ -68,6 +86,7 @@ class PlayCodeEngine:
         self.engine_imported = False
         self.assets_imported = False
         self.button_imported = False
+        self._in_on_click = False
 
         if self.button_manager is not None:
             self.button_manager.clear()
@@ -92,6 +111,28 @@ class PlayCodeEngine:
             ) from exc
 
         return list(self.outputs)
+
+    def run_button_click(self, button_name):
+        if self.button_manager is None:
+            return []
+        btn = self.button_manager.buttons.get(str(button_name))
+        if not btn or not btn.get("enabled", True):
+            return []
+        handlers = btn.get("handlers") or {}
+        lines = handlers.get("on_click") or []
+        if not lines:
+            return []
+
+        prev_outputs = list(self.outputs)
+        self.outputs = []
+        prev_in_click = self._in_on_click
+        self._in_on_click = True
+        try:
+            self._execute_block(lines, 0, len(lines), line_offset=1)
+            return list(self.outputs)
+        finally:
+            self._in_on_click = prev_in_click
+            self.outputs = prev_outputs
 
     def _collect_block_spans(self, lines):
         spans = []
@@ -484,6 +525,28 @@ class PlayCodeEngine:
                 i = next_idx
                 continue
 
+            if line.lower().startswith("coreswap"):
+                if self.coreswap_manager is None:
+                    raise PlayCodeError(
+                        "CoreSwap module is not available.",
+                        line_no=effective_label,
+                        fix_hint="Make sure coreswap.py is present next to engine.py.",
+                        error_kind="unavailable",
+                    )
+                try:
+                    payload = self.coreswap_manager.execute_line(line, line_no=line_no)
+                except CoreSwapError as exc:
+                    raise PlayCodeError(
+                        exc.message,
+                        line_no=exc.line_no,
+                        fix_hint=exc.fix_hint,
+                        error_kind=exc.error_kind,
+                    ) from exc
+                if payload is not None:
+                    self.events.append({"type": "coreswap", "swap": payload})
+                i += 1
+                continue
+
             raise PlayCodeError(
                 "Unrecognized command: %s" % line,
                 line_no=effective_label,
@@ -501,6 +564,13 @@ class PlayCodeEngine:
                 idx += 1
                 continue
             if re.match(r"^on_click\s*\{$", trimmed):
+                if self._in_on_click:
+                    raise PlayCodeError(
+                        "Nested on_click inside on_click is not allowed.",
+                        line_no=body_start_line + idx,
+                        fix_hint="Remove the nested on_click block to avoid a paradox.",
+                        error_kind="definition",
+                    )
                 sub = self._extract_brace_block(body_lines, idx, len(body_lines), line_offset=body_start_line)
                 handlers["on_click"] = sub.lines
                 idx = sub.end_idx
