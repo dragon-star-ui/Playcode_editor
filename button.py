@@ -28,6 +28,7 @@ class ButtonManager:
             "label": str(props.get("label", name)),
             "props": props,
             "handlers": handlers,
+            "_in_click": False,
         }
         self.buttons[name] = record
         return record
@@ -59,6 +60,7 @@ class ButtonManager:
             "props": p,
             "handlers": dict(existing.get("handlers") or {}),
             "on_click": p.get("on_click", existing.get("on_click")),
+            "_in_click": bool(existing.get("_in_click", False)),
         }
         self.buttons[key] = record
         return record
@@ -103,11 +105,18 @@ class ButtonManager:
             btn["pad_y"] = float(pad_y)
 
     def trigger_click(self, name):
-        btn = self.buttons.get(str(name))
+        key = str(name)
+        btn = self.buttons.get(key)
         if not btn or not btn.get("enabled", True):
+            return []
+        if btn.get("_in_click"):
             return []
         cb = btn.get("on_click")
         if callable(cb):
-            res = cb()
-            return list(res) if isinstance(res, (list, tuple)) else ([res] if res is not None else [])
+            btn["_in_click"] = True
+            try:
+                res = cb()
+                return list(res) if isinstance(res, (list, tuple)) else ([res] if res is not None else [])
+            finally:
+                btn["_in_click"] = False
         return []
