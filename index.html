@@ -401,7 +401,7 @@
   </style>
 </head>
 <body>
-  <div class="version-banner">web version beta 2 · beta2-r5</div>
+  <div class="version-banner">web version beta 2 · beta2-r6</div>
   <nav class="top-nav" aria-label="Primary">
     <a class="nav-link active" href="./index.html">Editor</a>
     <a class="nav-link" href="./info_syntax.html">Syntax</a>
@@ -894,7 +894,7 @@
     window._runButtonClick = run_button_click
   </script>
   <script>
-    const BUILD_TAG = "beta2-r5";
+    const BUILD_TAG = "beta2-r6";
     window._playcodeBuild = BUILD_TAG;
 
     const STORAGE_KEY = "playcode_ide_files_brython_v1";
@@ -998,8 +998,37 @@
         saveFiles();
         renderFiles();
         syncEditor();
-        consoleEl.className = "console ok";
-        consoleEl.textContent = `CoreSwap (${payload.source || "workspace"}): dibuka ${target}`;
+        syncFolderBridge();
+
+        if (!content.trim()) {
+          consoleEl.className = "console err";
+          consoleEl.textContent =
+            `CoreSwap (${payload.source || "workspace"}): dibuka ${target}\n` +
+            `Error:\nLine 1: Target file is empty.\n` +
+            `Fix: Add "from playcode import engine" and code inside ${target}.\n` +
+            `syntax: syntax error`;
+          return;
+        }
+
+        if (!engineReady || typeof window._runPlayCodeBrython !== "function") {
+          reportEngineUnavailable("not connected");
+          return;
+        }
+
+        try {
+          const rawRes = window._runPlayCodeBrython(content);
+          const res = Array.from(rawRes || []);
+          consoleEl.className = "console ok";
+          consoleEl.textContent =
+            `CoreSwap (${payload.source || "workspace"}): dibuka ${target}\n` +
+            (res.length ? res.join("\n") + "\n\n" : "") +
+            `[${target} auto-run — ${res.length} output]`;
+        } catch (err) {
+          consoleEl.className = "console err";
+          consoleEl.textContent =
+            `CoreSwap (${payload.source || "workspace"}): dibuka ${target}\n` +
+            "Error:\n" + formatErr(err);
+        }
       };
 
       if (payload.in_on_click) {
@@ -1106,7 +1135,6 @@
         consoleEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
     });
-
     function updateLineNumbers() {
       const count = Math.max(1, editorEl.value.split("\n").length);
       let nums = "";
